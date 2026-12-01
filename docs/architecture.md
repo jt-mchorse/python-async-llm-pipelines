@@ -246,6 +246,12 @@ in the same directory, `fsync`s, then `os.replace`s into place — operators
 reading the benchmark artifacts never see a half-written file from a
 `KeyboardInterrupt` mid-write (#192).
 
+That applies to a regular file, existing or new. An existing output that
+is a character device, a FIFO or a socket (`/dev/null`, a named pipe) is
+opened and written directly, with no temp file and no rename: a rename
+cannot be atomic for one and would replace the node (#250). A directory
+and a read-only file are refused.
+
 **Why these decisions.**
 
 - **D-011.** Helper lives at the package level (in
