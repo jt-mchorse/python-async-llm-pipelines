@@ -2434,3 +2434,23 @@ context_for_next_session:
   - "CASE_VARIANT_EXPECTATIONS_ARE_COMPUTED_FROM_A_PROBE_OF_THE_TEST_TMP_DIR_run_with_--basetemp_on_an_hdiutil_case_sensitive_APFS_volume_to_exercise_the_CI_answer_on_a_Mac"
 followups: []
 ---
+
+---
+session: 2026-12-01T08:30Z
+issue: 250
+branch: session/2026-11-30-0825-issue-250
+focus: ATOMIC_WRITE_TEXT_PUT_ITS_TEMP_FILE_BESIDE_DEV_NULL_AND_RENAMED_OVER_A_FIFO_NOW_A_DEVICE_FIFO_OR_SOCKET_IS_WRITTEN_STRAIGHT_THROUGH
+phase: shipped
+delta:
+  files_changed: 3
+  tests_added: 17
+  suite: "1126 passed 1 skipped -> 1143 passed 1 skipped on 3.12.12 (macOS); io_utils + architecture-doc files green on 3.11.14; ruff check + format clean"
+decisions_made: []
+measured: "origin/main 31520dc macOS non-root: atomic_write_text and check_writable on /dev/null and on a symlink to it -> PermissionError(1) naming /dev/.null.<hex>.tmp; a FIFO became a 5-byte regular file; bench_backpressure --out-md /dev/null -> exit 2. After: an existing target that is neither a regular file nor a directory (checked after the symlink resolve and the read-only check) is opened and written directly, no temp file; check_writable returns for it without opening it or touching its directory; read-only FIFO -> EACCES naming it from both; socket -> the open's own errno, node left in place; bench arm exit 0. Revert 9 red / 8 green (5 regular/missing/0444/directory/parent controls, 2 read-only-FIFO refusals already given by the 246 check, 1 check_writable-does-not-block). Resumed from an interrupted 11-30 draft. PR 251."
+context_for_next_session:
+  - "_is_special_target_RUNS_AFTER__refuse_unwritable_target_IN_BOTH_atomic_write_text_AND_check_writable_exists_and_not_S_ISREG_and_not_S_ISDIR"
+  - "ON_A_FIFO_PYTHON_TEXT_LAYER_OMITS_THE_BOM_FOR_utf-16_utf-32_utf-8-sig_same_as_Path_write_text_the_parity_test_uses_latin-1"
+  - "FIFO_TESTS_OPEN_THE_READ_END_O_NONBLOCK_FIRST_AND_DRAIN_IN_A_THREAD_WITH_A_DEADLINE_a_nested_capture_demo_pytest_reruns_the_whole_suite_so_a_source_revert_probe_also_reds_test_capture_demo_smoke"
+  - "STILL_EXIT_2_bench_1000_doc_--out_/dev/null_derives_/dev/null.json_and_bench_backpressure_with_both_flags_/dev/null_hits_the_same_file_guard"
+followups: []
+---

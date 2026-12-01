@@ -1921,3 +1921,21 @@ filesystem whether the differently-cased name really is the committed file. They
 swap the suffix only if it is, and otherwise write `backpressure.MD.json` beside
 it and leave the committed pair alone. The tests check whichever filesystem they
 run on, so CI now covers the Linux behaviour. PR #249.
+
+## 2026-12-01 — `--out /dev/null` and a named pipe now work as outputs (#250)
+
+Every output goes through a helper that writes a temporary file next to the
+target and renames it into place. That is right for an ordinary file and wrong
+for anything else. Writing to `/dev/null` failed, because the temporary file
+cannot be created in `/dev`, so `bench_backpressure.py --out-md /dev/null`
+exited 2. Writing to a named pipe appeared to succeed but replaced the pipe
+with an ordinary file, so the program reading the pipe never received anything.
+The helper now notices when an existing target is a device, a pipe or a socket
+and writes to it directly, with no temporary file. The pre-flight check the
+benchmark scripts run answers from the target's own write permission in that
+case and never opens it, since opening a pipe nobody is reading would wait
+forever. Ordinary files, new files, read-only files and directories behave as
+before. Two cases still exit 2 and were left alone: `bench_1000_doc.py --out
+/dev/null` (it wants to write `/dev/null.json` beside it) and
+`bench_backpressure.py` with both outputs set to `/dev/null` (the same-file
+guard refuses it). PR #251.

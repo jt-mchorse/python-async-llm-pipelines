@@ -12,6 +12,11 @@ parent directory, `fsync`s, then `os.replace`s. Same-directory
 placement is load-bearing: it guarantees the rename is same-filesystem
 so the POSIX rename can't fall back to a copy.
 
+That is what it does for a regular file, existing or new. An existing
+destination that is a device, FIFO or socket (`--out /dev/null`, a named
+pipe) is written straight through instead, since a rename would fail or
+replace the node (#250). A directory and a read-only file are refused.
+
 Pattern mirrors the portfolio siblings:
 - `rag_kit/io_utils.atomic_write_text` (rag-production-kit#44/#45)
 - `eval_harness/io_utils.atomic_write_text` (llm-eval-harness#51, D-015)
@@ -95,11 +100,27 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> N
 
     Parent directories are created with `mkdir(parents=True,
     exist_ok=True)`.
+
+    That contract is for a regular file, existing or not yet created. An
+    existing target that is neither a regular file nor a directory -- a
+    character device such as `/dev/null`, a FIFO, a socket -- is written
+    straight through, as `Path.write_text` writes it, with no temp file and no
+    rename (#250). See `_is_special_target`. A directory is still refused, and
+    so is a read-only file (#246).
     """
     target = _resolve_symlinked_target(Path(path))
     # A read-only existing target is refused, as `Path.write_text` refuses it,
     # instead of being renamed over (#246). See `_refuse_unwritable_target`.
     _refuse_unwritable_target(target)
+    if _is_special_target(target):
+        # Same text layer as the temp path below: *encoding*, default newline.
+        # One difference comes from Python, not from here: on a stream that
+        # cannot seek (a FIFO) the text layer leaves off the BOM that utf-16,
+        # utf-32 and utf-8-sig put at the start of a file, as it does for
+        # `Path.write_text`.
+        with open(target, "w", encoding=encoding) as out:
+            out.write(text)
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -132,6 +153,12 @@ def check_writable(path: str | Path) -> None:
     refused too: the final `os.replace` onto it fails, and so is a read-only
     existing file, which the writer refuses before its temp file (#246). The
     preflight llm-eval-harness#287 and vector-search-at-scale#207 added.
+
+    A device, FIFO or socket is written straight through by the writer, with no
+    temp file (#250), so for one of those the answer is the target's own write
+    permission and the directory around it is not consulted: `/dev/null` passes
+    though nothing can be created in `/dev`. Nothing is opened, so a FIFO with
+    no reader does not block here.
     """
     target = _resolve_symlinked_target(Path(path))
     if target.is_dir():
@@ -139,6 +166,8 @@ def check_writable(path: str | Path) -> None:
     # The writer's own check, so a 0444 output fails here and not after the run.
     # Its `os.stat` is what `_copy_existing_mode` stats: a link loop raises here.
     _refuse_unwritable_target(target)
+    if _is_special_target(target):
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = _create_temp(target)
     os.close(fd)
@@ -309,6 +338,32 @@ def _refuse_unwritable_target(target: Path) -> None:
         return
     if not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
+
+
+def _is_special_target(target: Path) -> bool:
+    """Whether *target* exists and is neither a regular file nor a directory (#250).
+
+    Temp-file-plus-rename is only meaningful for a regular file. For a
+    character device it cannot work at all: the temp file has to be created in
+    the device's directory, so `/dev/null` failed with an error naming
+    `/dev/.null.<random>.tmp`, where `Path.write_text` just writes. For a FIFO
+    it works and does the wrong thing: the rename replaced the pipe with a
+    regular file, so the process reading the pipe waited forever on a name that
+    no longer led to it. The symlink fix (#157) and the read-only fix (#246)
+    each restored `Path.write_text`'s behaviour for one kind of existing
+    target; this is the kind neither covered. Atomicity has no meaning for a
+    device or a pipe, so nothing is lost by writing through.
+
+    Called after `_resolve_symlinked_target`, so a link to `/dev/null` is seen
+    as the device, and after `_refuse_unwritable_target`, whose `os.stat` has
+    already let every error but a missing target propagate. A missing target
+    is the create case and a directory keeps its refusal: both answer `False`.
+    """
+    try:
+        mode = os.stat(target).st_mode
+    except FileNotFoundError:
+        return False
+    return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
 
 
 def _copy_existing_mode(target: Path, tmp_path: Path) -> None:
