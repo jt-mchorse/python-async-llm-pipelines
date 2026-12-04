@@ -13,9 +13,11 @@ placement is load-bearing: it guarantees the rename is same-filesystem
 so the POSIX rename can't fall back to a copy.
 
 That is what it does for a regular file, existing or new. An existing
-destination that is a device, FIFO or socket (`--out /dev/null`, a named
-pipe) is written straight through instead, since a rename would fail or
-replace the node (#250). A directory and a read-only file are refused.
+destination that is a device or a FIFO (`--out /dev/null`, a named pipe) is
+written straight through instead, since a rename would fail or replace the
+node (#250). So is a name for an open descriptor (`--out /dev/stdout`,
+`/dev/fd/3`), whatever the descriptor is open on (#252). A directory, a
+read-only file and a socket are refused.
 
 Pattern mirrors the portfolio siblings:
 - `rag_kit/io_utils.atomic_write_text` (rag-production-kit#44/#45)
@@ -29,8 +31,10 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import secrets
 import stat
+import sys
 from pathlib import Path
 
 # Cap the target basename's contribution to the temp filename. The temp name is
@@ -103,11 +107,25 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> N
 
     That contract is for a regular file, existing or not yet created. An
     existing target that is neither a regular file nor a directory -- a
-    character device such as `/dev/null`, a FIFO, a socket -- is written
+    character device such as `/dev/null`, a FIFO -- is opened and written
     straight through, as `Path.write_text` writes it, with no temp file and no
-    rename (#250). See `_is_special_target`. A directory is still refused, and
-    so is a read-only file (#246).
+    rename (#250). See `_is_special_target`. A socket takes that path too and
+    the open fails, as it does for `Path.write_text`: a socket cannot be opened
+    as a file. A directory is still refused, and so is a read-only file (#246).
+
+    A name for an open descriptor (`/dev/stdout`, `/dev/fd/3`) is written
+    through the descriptor, appended at its current position, whatever it is
+    open on (#252). See `_descriptor_alias`.
     """
+    alias = _descriptor_alias(path)
+    if alias is not None:
+        fd = _open_descriptor_alias(path, alias)
+        _flush_streams_on(_own_descriptor(alias))
+        # `closefd` is the default: the duplicate is closed, the descriptor
+        # it was made from stays open for whoever owns it.
+        with open(fd, "w", encoding=encoding) as out:
+            out.write(text)
+        return
     target = _resolve_symlinked_target(Path(path))
     # A read-only existing target is refused, as `Path.write_text` refuses it,
     # instead of being renamed over (#246). See `_refuse_unwritable_target`.
@@ -154,12 +172,31 @@ def check_writable(path: str | Path) -> None:
     existing file, which the writer refuses before its temp file (#246). The
     preflight llm-eval-harness#287 and vector-search-at-scale#207 added.
 
-    A device, FIFO or socket is written straight through by the writer, with no
-    temp file (#250), so for one of those the answer is the target's own write
+    A device or FIFO is written straight through by the writer, with no temp
+    file (#250), so for one of those the answer is the target's own write
     permission and the directory around it is not consulted: `/dev/null` passes
-    though nothing can be created in `/dev`. Nothing is opened, so a FIFO with
+    though nothing can be created in `/dev`. Neither is opened, so a FIFO with
     no reader does not block here.
+
+    A socket is refused (#252). The writer opens it like a device and the open
+    fails, so passing it here cost the whole benchmark before the exit 2. The
+    error is the kernel's own, from the same open (`ENXIO` on Linux,
+    `EOPNOTSUPP` on macOS); that open cannot block and cannot succeed.
+
+    A name for an open descriptor (`/dev/stdout`, `/dev/fd/3`) passes when the
+    writer could write to that descriptor: it is open, and open for writing
+    (#252). See `_descriptor_alias`.
     """
+    alias = _descriptor_alias(path)
+    if alias is not None:
+        if _own_descriptor(alias) is not None:
+            os.close(_open_descriptor_alias(path, alias))
+        elif not os.access(path, os.W_OK):
+            # Another process's descriptor: not opened, since the writer's open
+            # truncates. `os.stat` first so a missing one says so.
+            os.stat(path)
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), os.fspath(path))
+        return
     target = _resolve_symlinked_target(Path(path))
     if target.is_dir():
         raise IsADirectoryError(21, "Is a directory", str(target))
@@ -167,6 +204,8 @@ def check_writable(path: str | Path) -> None:
     # Its `os.stat` is what `_copy_existing_mode` stats: a link loop raises here.
     _refuse_unwritable_target(target)
     if _is_special_target(target):
+        if stat.S_ISSOCK(os.stat(target).st_mode):
+            os.close(os.open(target, os.O_WRONLY))
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = _create_temp(target)
@@ -188,7 +227,22 @@ def same_file(a: str | Path, b: str | Path) -> bool:
     asked: *a* is created exclusively, *b* is checked, and *a* is removed. If
     only one of them exists they cannot be one file. Call after `check_writable`
     on both, which creates the parent directories.
+
+    A name for an open descriptor (`/dev/stdout`, `/dev/fd/3`) is compared by
+    what the descriptor is open on (#252): its `realpath` is the redirect's
+    target on Linux and can be a name that does not exist (`pipe:[N]`), which
+    the create-and-check step above then tried to create. So `/dev/stdout`
+    twice is one file, `/dev/stdout` and `/dev/stderr` are one file when both
+    lead to the same terminal or the same redirect target and two when they do
+    not, and `/dev/stdout` is the same file as `out.md` under `> out.md`.
     """
+    alias_a, alias_b = _descriptor_alias(a), _descriptor_alias(b)
+    if alias_a is not None or alias_b is not None:
+        try:
+            return os.path.samestat(_stat_through(a, alias_a), _stat_through(b, alias_b))
+        except FileNotFoundError:
+            # The other path is a file that does not exist yet.
+            return False
     ra, rb = os.path.realpath(a), os.path.realpath(b)
     if ra == rb:
         return True
@@ -226,6 +280,11 @@ def sibling_path(path: str | Path, own: str, other: str) -> Path:
     pair, and appended otherwise, which touches nothing committed. With no
     parent directory yet nothing there can be committed, so it appends; a probe
     that fails appends too, and `check_writable` reports the error.
+
+    A descriptor name gets no special treatment (#252): `/dev/stdout` derives
+    `/dev/stdout.json`, which is an ordinary path in `/dev` that
+    `check_writable` refuses before the run, as it does for `/dev/null.json`.
+    One stream cannot hold two artifacts, so there is no better sibling.
     """
     p = Path(path)
     if p.suffix == own:
@@ -364,6 +423,126 @@ def _is_special_target(target: Path) -> bool:
     except FileNotFoundError:
         return False
     return not stat.S_ISREG(mode) and not stat.S_ISDIR(mode)
+
+
+# Names for an open descriptor (#252). `/dev/stdout` and its two siblings,
+# `/dev/fd/N` (macOS's fdescfs; a link to `/proc/self/fd` on Linux), and Linux's
+# `/proc/self/fd/N`, `/proc/thread-self/fd/N` and `/proc/<pid>/fd/N`.
+_STD_STREAMS = {"/dev/stdin": 0, "/dev/stdout": 1, "/dev/stderr": 2}
+_FD_ENTRY = re.compile(r"/(?:dev|proc/(?P<owner>self|thread-self|[0-9]+))/fd/(?P<fd>[0-9]+)")
+_MAX_LINK_HOPS = 40
+
+
+def _descriptor_alias(path: str | Path) -> str | None:
+    """The descriptor name *path* is or links to, e.g. `/dev/fd/1`; `None` if it is not one (#252).
+
+    Such a name does not lead to a file of its own: it leads to whatever the
+    descriptor is open on. Everything else in this module starts from
+    `realpath` or `os.stat`, and both look straight through it. With stdout
+    redirected to a file, `/dev/stdout` stats as a regular file, so the write
+    went to temp-file-plus-rename: on macOS the temp file was attempted inside
+    `/dev/fd` (`No such file or directory: '/dev/fd/.1.<hex>.tmp'`, exit 2,
+    while `| cat` worked because a pipe is not a regular file); on Linux
+    `realpath` is the redirect's target itself, so the rename would swap a new
+    file in under the shell's open descriptor. With stdout piped, Linux's
+    `realpath` is `/proc/<pid>/fd/pipe:[N]`, which does not exist.
+
+    So the question is asked of the NAME, before anything resolves it: *path*
+    itself, then each symlink target in turn, so `out.md -> /dev/stdout` and
+    macOS's own `/dev/stdout -> fd/1` are both seen. Each hop is looked at as
+    written and with its directory resolved, which covers a link to the
+    `/dev/fd` directory. The patterns are anchored at the root, so a file
+    named `fd/1` anywhere else is not matched.
+    """
+    hop = os.path.abspath(os.fspath(path))
+    for _ in range(_MAX_LINK_HOPS):
+        head, name = os.path.split(hop)
+        for form in (hop, os.path.join(os.path.realpath(head), name)):
+            if form in _STD_STREAMS or _FD_ENTRY.fullmatch(form):
+                return form
+        try:
+            link = os.readlink(hop)
+        except (OSError, ValueError):
+            return None
+        # Relative to the directory the link is really in, so a `..` in the
+        # link text is not applied to a symlinked directory's own name.
+        hop = os.path.normpath(os.path.join(os.path.realpath(head), link))
+    return None
+
+
+def _own_descriptor(alias: str) -> int | None:
+    """The descriptor number *alias* names in THIS process; `None` for another process's."""
+    if alias in _STD_STREAMS:
+        return _STD_STREAMS[alias]
+    match = _FD_ENTRY.fullmatch(alias)
+    assert match is not None, alias
+    owner = match["owner"]
+    if owner in (None, "self", "thread-self") or int(owner) == os.getpid():
+        return int(match["fd"])
+    return None
+
+
+def _open_descriptor_alias(path: str | Path, alias: str) -> int:
+    """A descriptor to write *path* through; the caller closes it (#252).
+
+    For one of this process's own descriptors that is a DUPLICATE of it, not a
+    fresh open of the name. The two are the same thing on macOS, where opening
+    `/dev/fd/N` duplicates descriptor N. On Linux a fresh open of
+    `/proc/self/fd/N` is a second, independent open of the file: `open(..,
+    "w")` truncates it, which under `>> log` deletes the lines already in the
+    log, and it starts at offset 0 while descriptor N keeps its own offset, so
+    under `> out` whatever the process prints next overwrites the start of the
+    text. A duplicate shares the offset and the append flag, so on both
+    systems the text lands where the next write to the descriptor would have
+    (`atomic_write_text` flushes `sys.stdout` first, see `_flush_streams_on`,
+    so that includes the next `print`), and it also works when the descriptor
+    is a socket, which Linux refuses to reopen.
+
+    A descriptor that is closed, or open for reading only (`/dev/stdin` fed
+    from a file), raises `EBADF` naming *path*. The check is made here, before
+    anything is written, so `check_writable` (which calls this and closes the
+    result) and the writer cannot disagree.
+
+    Another process's descriptor (`/proc/<pid>/fd/N`) cannot be duplicated, so
+    it is opened by name and truncated, as `Path.write_text` opens it.
+    """
+    fd = _own_descriptor(alias)
+    if fd is None:
+        return os.open(path, os.O_WRONLY | os.O_TRUNC)
+    import fcntl  # POSIX only, and so is every name `_descriptor_alias` matches
+
+    try:
+        if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+        return os.dup(fd)
+    except OSError as e:
+        raise OSError(e.errno, e.strerror, os.fspath(path)) from None
+
+
+def _flush_streams_on(fd: int | None) -> None:
+    """Flush `sys.stdout` / `sys.stderr` if one of them writes to descriptor *fd* (#252).
+
+    Redirected to a file or a pipe, `sys.stdout` holds what was printed in a
+    buffer until it fills or the process exits. Text written straight to the
+    descriptor would then land BEFORE lines printed earlier: the bench scripts
+    print one line per cell and then write the report, and the report came out
+    ahead of them. A stream that has been replaced by something with no
+    descriptor (a test's capture, `None` under `pythonw`) is left alone.
+    """
+    if fd is None:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and stream.fileno() == fd:
+                stream.flush()
+        except (AttributeError, OSError, ValueError):
+            continue
+
+
+def _stat_through(path: str | Path, alias: str | None) -> os.stat_result:
+    """What a write to *path* lands in: the open descriptor for an alias of our own."""
+    fd = _own_descriptor(alias) if alias is not None else None
+    return os.stat(path) if fd is None else os.fstat(fd)
 
 
 def _copy_existing_mode(target: Path, tmp_path: Path) -> None:

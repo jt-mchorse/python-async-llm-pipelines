@@ -1,4 +1,4 @@
-"""`atomic_write_text` writes straight through a device, FIFO or socket (#250).
+"""`atomic_write_text` writes straight through a device or FIFO (#250, #252).
 
 Temp-file-plus-rename only makes sense for a regular file. Measured on `main`
 31520dc: `atomic_write_text("/dev/null", "x")` and `check_writable("/dev/null")`
@@ -281,6 +281,52 @@ def test_socket_open_error_propagates_and_the_socket_is_left_alone(unix_socket: 
     assert ours.value.errno == plain.value.errno
     assert stat.S_ISSOCK(os.lstat(unix_socket).st_mode)
     assert _names(unix_socket.parent) == ["s"]
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="no UNIX sockets")
+def test_check_writable_refuses_a_socket_with_the_error_the_writer_gets(
+    unix_socket: Path,
+) -> None:
+    # #252: the pre-flight passed a socket and the writer then failed on it,
+    # after the run. Both now raise the kernel's error for the open; the number
+    # is the platform's (ENXIO on Linux, EOPNOTSUPP on macOS), so the two are
+    # compared with each other and not with a constant.
+    with pytest.raises(OSError) as checked:  # noqa: PT011 - compared below
+        check_writable(unix_socket)
+    with pytest.raises(OSError) as written:  # noqa: PT011 - compared below
+        atomic_write_text(unix_socket, TEXT)
+    assert type(checked.value) is type(written.value)
+    assert checked.value.errno == written.value.errno
+    assert checked.value.errno != errno.EACCES
+    assert checked.value.filename == written.value.filename == str(unix_socket)
+    assert stat.S_ISSOCK(os.lstat(unix_socket).st_mode)
+    assert _names(unix_socket.parent) == ["s"]
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="no UNIX sockets")
+def test_bench_backpressure_out_md_socket_is_refused_before_the_run(
+    unix_socket: Path, tmp_path: Path
+) -> None:
+    out_json = tmp_path / "r.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(BENCH_PY),
+            *("--n", "12", "--queue-size", "4", "--consumer-ms", "0"),
+            *("--out-md", str(unix_socket), "--out-json", str(out_json)),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 2
+    assert "could not write report" in proc.stderr
+    assert str(unix_socket) in proc.stderr
+    assert proc.stdout == "", "the benchmark ran before the socket was refused"
+    assert _names(tmp_path) == []
+    assert stat.S_ISSOCK(os.lstat(unix_socket).st_mode)
 
 
 # --- controls: everything else behaves as before -----------------------------
