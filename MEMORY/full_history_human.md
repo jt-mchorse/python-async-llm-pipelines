@@ -1939,3 +1939,30 @@ before. Two cases still exit 2 and were left alone: `bench_1000_doc.py --out
 /dev/null` (it wants to write `/dev/null.json` beside it) and
 `bench_backpressure.py` with both outputs set to `/dev/null` (the same-file
 guard refuses it). PR #251.
+
+## 2026-12-04 — `--out-md /dev/stdout > file` now works, and a socket is refused before the run (#252)
+
+Two outputs the previous fix (#250) left wrong. First, asking a benchmark
+script to write its report to `/dev/stdout` failed whenever stdout was
+redirected to a file: the helper looked at what `/dev/stdout` pointed to, saw
+an ordinary file, and tried to create its temporary file inside `/dev/fd`,
+which is impossible. `bench_backpressure.py --out-md /dev/stdout --out-json
+r1.json > o1.txt` exited 2 and left `o1.txt` empty, while the same command
+piped into `cat` worked. The helper now recognises a name for an open
+descriptor (`/dev/stdout`, `/dev/stderr`, `/dev/fd/3`, the `/proc/.../fd/N`
+names on Linux, or a symlink to one) from the path as typed and writes to a
+duplicate of that descriptor. The report lands where the next `print` would
+have, so lines already in a file opened with `>>` are kept and the lines the
+script printed earlier come out before the report. The same command now exits
+0 and `o1.txt` holds 1561 bytes.
+
+Second, the pre-flight check accepted a Unix socket as an output, and the
+write then failed after the whole benchmark had run. The check now makes the
+same open the writer makes and reports the same error before anything runs.
+
+Left alone: `bench_1000_doc.py --out /dev/stdout` still exits 2 before the run,
+because that script also writes a JSON file beside `--out` and
+`/dev/stdout.json` cannot be created; and naming `/dev/stdout` for both outputs
+of `bench_backpressure.py` is refused by the existing same-file guard. Linux
+was not available in the session, so the CI run on the pull request is the
+Linux measurement. 50 new tests. PR #253.
