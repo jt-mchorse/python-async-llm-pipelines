@@ -247,10 +247,13 @@ reading the benchmark artifacts never see a half-written file from a
 `KeyboardInterrupt` mid-write (#192).
 
 That applies to a regular file, existing or new. An existing output that
-is a character device, a FIFO or a socket (`/dev/null`, a named pipe) is
+is a character device or a FIFO (`/dev/null`, a named pipe) is
 opened and written directly, with no temp file and no rename: a rename
-cannot be atomic for one and would replace the node (#250). A directory
-and a read-only file are refused.
+cannot be atomic for one and would replace the node (#250). A name for an
+open descriptor (`/dev/stdout`, `/dev/fd/3`) is written through a duplicate
+of that descriptor, at its current position, whether it is open on a
+terminal, a pipe or a file (#252). A directory, a read-only file and a
+socket are refused, before the benchmark runs.
 
 **Why these decisions.**
 

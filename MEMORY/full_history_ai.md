@@ -2454,3 +2454,23 @@ context_for_next_session:
   - "STILL_EXIT_2_bench_1000_doc_--out_/dev/null_derives_/dev/null.json_and_bench_backpressure_with_both_flags_/dev/null_hits_the_same_file_guard"
 followups: []
 ---
+
+---
+session: 2026-12-04T08:24Z
+issue: 252
+branch: session/2026-12-02-0823-issue-252
+focus: DEV_STDOUT_REDIRECTED_TO_A_FILE_STATS_AS_A_REGULAR_FILE_SO_THE_TEMP_FILE_WENT_INTO_DEV_FD_NOW_A_DESCRIPTOR_NAME_IS_WRITTEN_THROUGH_A_DUP_AND_CHECK_WRITABLE_REFUSES_A_SOCKET
+phase: shipped
+delta:
+  files_changed: 4
+  tests_added: 50
+  suite: "1144 collected -> 1194 collected; 1191 passed 3 skipped on 3.12.12 (macOS); ruff check + format clean"
+decisions_made: []
+measured: "origin/main e3ff3fe macOS non-root: bench_backpressure --out-md /dev/stdout --out-json r1.json > o1.txt -> exit 2, ENOENT naming /dev/fd/.1.<hex>.tmp, o1.txt 0 bytes; piped exit 0, 1561 bytes; check_writable on a bound socket returned while atomic_write_text raised OSError(102). After: redirected exit 0 with 1561 bytes; appended to a one-line log exit 0 with the first line kept; check_writable and the writer both OSError(102) on the socket. _descriptor_alias decides from the path as given (and each symlink hop) before realpath; the write goes to os.dup of our own descriptor after flushing sys.stdout/sys.stderr if they sit on it; same_file compares by fstat. Revert (source to e3ff3fe plus None-returning stubs for the two imported helpers, since a bare revert fails at import): 31 red / 17 green / 2 skipped; the green are 7 not-an-alias names, 3 sibling_path, 4 piped, closed-descriptor, and bench_1000_doc. Resumed from an interrupted 12-02 draft. PR 253."
+context_for_next_session:
+  - "_descriptor_alias_RUNS_FIRST_IN_atomic_write_text_check_writable_AND_same_file_BEFORE_ANY_realpath_OR_stat_own_descriptors_are_dup_ed_another_pids_is_opened_by_name_and_truncated"
+  - "LINUX_BEHAVIOUR_WAS_ONLY_MEASURED_BY_THE_PR_CI_RUN_two_tests_need_/proc/<pid>/fd_and_skip_on_macOS"
+  - "STILL_EXIT_2_bench_1000_doc_--out_/dev/stdout_derives_/dev/stdout.json_and_both_flags_/dev/stdout_hits_the_same_file_guard"
+  - "rag-production-kit_445_OPENS_THE_NAME_AS_GIVEN_INSTEAD_OF_DUP_so_the_two_repos_differ_under_append_on_Linux"
+followups: []
+---
