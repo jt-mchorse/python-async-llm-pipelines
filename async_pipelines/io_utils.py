@@ -115,12 +115,19 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> N
 
     A name for an open descriptor (`/dev/stdout`, `/dev/fd/3`) is written
     through the descriptor, appended at its current position, whatever it is
-    open on (#252). See `_descriptor_alias`.
+    open on (#252). See `_descriptor_alias`. When the descriptor is one of this
+    process's own, `sys.stdout` and `sys.stderr` are flushed first, so *text*
+    follows what the process has already printed, whichever of its descriptors
+    that went to (#254).
     """
     alias = _descriptor_alias(path)
     if alias is not None:
         fd = _open_descriptor_alias(path, alias)
-        _flush_streams_on(_own_descriptor(alias))
+        if _own_descriptor(alias) is not None:
+            # After the open, so a descriptor that cannot be written raises
+            # with nothing flushed; before the write, so the text follows what
+            # the process has already printed (#254).
+            _flush_standard_streams()
         # `closefd` is the default: the duplicate is closed, the descriptor
         # it was made from stays open for whoever owns it.
         with open(fd, "w", encoding=encoding) as out:
@@ -494,9 +501,9 @@ def _open_descriptor_alias(path: str | Path, alias: str) -> int:
     under `> out` whatever the process prints next overwrites the start of the
     text. A duplicate shares the offset and the append flag, so on both
     systems the text lands where the next write to the descriptor would have
-    (`atomic_write_text` flushes `sys.stdout` first, see `_flush_streams_on`,
-    so that includes the next `print`), and it also works when the descriptor
-    is a socket, which Linux refuses to reopen.
+    (`atomic_write_text` flushes `sys.stdout` and `sys.stderr` first, see
+    `_flush_standard_streams`, so that includes the next `print`), and it also
+    works when the descriptor is a socket, which Linux refuses to reopen.
 
     A descriptor that is closed, or open for reading only (`/dev/stdin` fed
     from a file), raises `EBADF` naming *path*. The check is made here, before
@@ -519,24 +526,43 @@ def _open_descriptor_alias(path: str | Path, alias: str) -> int:
         raise OSError(e.errno, e.strerror, os.fspath(path)) from None
 
 
-def _flush_streams_on(fd: int | None) -> None:
-    """Flush `sys.stdout` / `sys.stderr` if one of them writes to descriptor *fd* (#252).
+def _flush_standard_streams() -> None:
+    """Flush what this process has printed, before a write to one of its own descriptors (#252, #254).
 
     Redirected to a file or a pipe, `sys.stdout` holds what was printed in a
     buffer until it fills or the process exits. Text written straight to the
     descriptor would then land BEFORE lines printed earlier: the bench scripts
     print one line per cell and then write the report, and the report came out
-    ahead of them. A stream that has been replaced by something with no
-    descriptor (a test's capture, `None` under `pythonw`) is left alone.
+    ahead of them.
+
+    Both streams are flushed, whichever descriptor the write goes to. This
+    used to flush a stream only when its own descriptor number was the
+    target's, which compares numbers and not what they are open on: under
+    `2>&1` descriptor 2 leads where descriptor 1 leads, and so does descriptor
+    3 under `3>&1`, so `--out-md /dev/stderr` and `--out-md /dev/fd/3` still
+    put the report ahead of the lines already printed to stdout (#254). A
+    flush sends a stream's buffered text to that stream's own destination and
+    nowhere else, so when the target leads somewhere different it changes
+    nothing a reader can see: the lines arrive in their own file, in order, a
+    little sooner.
+
+    `sys.__stdout__` and `sys.__stderr__` are flushed as well: a caller that
+    printed and then replaced `sys.stdout` (`contextlib.redirect_stdout`)
+    left that text in the original stream's buffer, and the replacement
+    usually has no descriptor at all.
+
+    A stream that is `None` (the descriptor was closed at start-up, or
+    `pythonw`), closed, detached, or a replacement with no `flush` is skipped,
+    and so is one whose flush fails: none of those is a failure of the write
+    the caller asked for, which reports its own error.
     """
-    if fd is None:
-        return
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            if stream is not None and stream.fileno() == fd:
-                stream.flush()
-        except (AttributeError, OSError, ValueError):
+    seen: set[int] = set()
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        if stream is None or id(stream) in seen:
             continue
+        seen.add(id(stream))
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.flush()
 
 
 def _stat_through(path: str | Path, alias: str | None) -> os.stat_result:
