@@ -2474,3 +2474,23 @@ context_for_next_session:
   - "rag-production-kit_445_OPENS_THE_NAME_AS_GIVEN_INSTEAD_OF_DUP_so_the_two_repos_differ_under_append_on_Linux"
 followups: []
 ---
+
+---
+session: 2026-12-09T08:28Z
+issue: 254
+branch: session/2026-12-08-0826-issue-254
+focus: THE_252_FLUSH_COMPARED_DESCRIPTOR_NUMBERS_SO_A_REPORT_TO_DEV_STDERR_UNDER_2_TO_1_OR_DEV_FD_3_UNDER_3_TO_1_LANDED_AHEAD_OF_PRINTED_LINES_NOW_BOTH_STREAMS_ARE_FLUSHED_FOR_ANY_OWN_DESCRIPTOR
+phase: shipped
+delta:
+  files_changed: 3
+  tests_added: 49
+  suite: "1191 passed 3 skipped -> 1240 passed 3 skipped on 3.12.12 and on 3.11.14 (macOS); ruff check + format clean"
+decisions_made: []
+measured: "origin/main f70d06a macOS py3.12.12: bench_backpressure --n 20 --queue-size 4 --consumer-ms 1 --concurrency 2 --out-md /dev/stderr --out-json a.json > c.txt 2>&1 -> report title line 1, the n=20 line on line 18; --out-md /dev/fd/3 with 3>&1 piped -> the same; print, swap sys.stdout for a StringIO, write /dev/stdout, restore, print piped to cat -> payload first. After: n=20 line 1 and title line 2 for both commands; printed 1, payload, printed 2. _flush_standard_streams (renamed from _flush_streams_on, no fd argument) flushes sys.stdout, sys.stderr, sys.__stdout__ and sys.__stderr__ once each whenever the target is an own descriptor; None, closed, no flush attribute or a raising flush is skipped. Revert (io_utils.py to f70d06a, pycache cleared) over the new file: 20 red / 29 green; green = 9 other-destination controls, 2 /dev/stdout bench cases 252 already fixed, 18 cannot-flush guards. The fix with its None check and suppression removed: 18 red / 31 green. Port of chunking-strategies-lab 339. Resumed from an interrupted 12-08 draft, which had the two-stream flush but not the original-stream flush. PR 255."
+context_for_next_session:
+  - "_flush_standard_streams_IS_CALLED_IN_atomic_write_text_AFTER__open_descriptor_alias_SUCCEEDS_AND_ONLY_WHEN__own_descriptor_IS_NOT_None_check_writable_does_not_flush"
+  - "ORDER_TESTS_RUN_A_CHILD_UNDER_/bin/sh_WITH_STDOUT_ON_A_FILE_OR_A_PIPE_the_child_takes_verb_arg_pairs_out_err_write_close_none_swap_noflush_raising_restore_and_reports_through_a_JSON_file"
+  - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_docker_daemon_down_the_/proc/self/fd/N_parametrisations_exist_only_on_the_CI_runners"
+  - "NOT_COVERED_an_ordinary_path_that_happens_to_be_what_stdout_is_redirected_to_a_FIFO_or_file_named_on_the_command_line_is_not_a_descriptor_name_and_is_not_flushed_for_not_reproduced_not_filed"
+followups: []
+---

@@ -1966,3 +1966,35 @@ because that script also writes a JSON file beside `--out` and
 of `bench_backpressure.py` is refused by the existing same-file guard. Linux
 was not available in the session, so the CI run on the pull request is the
 Linux measurement. 50 new tests. PR #253.
+
+## 2026-12-09 — A report sent to `/dev/stderr` under `2>&1` now follows the lines already printed (#254)
+
+The previous fix (#252) made a report written to `/dev/stdout` come out after
+the lines the script had printed, by flushing Python's output buffer before the
+write. It decided whether to flush by comparing descriptor numbers, so it did
+nothing when the report went to a different number that leads to the same
+place. With `--out-md /dev/stderr > c.txt 2>&1`, or `--out-md /dev/fd/3 3>&1`,
+`bench_backpressure.py` put the report's title on line 1 of the output and the
+`n=20 ...` line, which it prints before writing the report, on line 18.
+
+The helper now flushes both `sys.stdout` and `sys.stderr` before it writes to
+any of the process's own descriptors, whatever the number. Flushing a stream
+only sends its text to that stream's own destination, so when the report goes
+somewhere else nothing changes for a reader. It also flushes the interpreter's
+original streams, for a caller that printed and then replaced `sys.stdout`;
+that case printed the written text first before the change, and was brought
+over from the same fix in chunking-strategies-lab (#339). A stream that is
+missing, closed or unable to flush is skipped and the write goes ahead. After
+the change both commands above give the `n=20 ...` line on line 1 and the
+report title on line 2.
+
+The new test file has 49 cases, each running a real child process with stdout
+on a file or a pipe. With the source change reverted 20 fail and 29 pass. The
+29 are 9 controls where the report goes somewhere other than stdout, 2
+`/dev/stdout` cases the previous fix already handled, and 18 cases checking
+that an unflushable stream does not stop the write; those 18 all fail against
+a version of the fix with its safety checks removed. Full suite: 1191 passed
+and 3 skipped before, 1240 passed and 3 skipped after, on Python 3.12 and
+3.11. Linux was not available in the session, so the CI run on the pull
+request is the Linux measurement. An earlier session had drafted the
+two-stream flush and most of the tests; this one finished it. PR #255.
