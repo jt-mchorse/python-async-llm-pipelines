@@ -1998,3 +1998,44 @@ and 3 skipped before, 1240 passed and 3 skipped after, on Python 3.12 and
 3.11. Linux was not available in the session, so the CI run on the pull
 request is the Linux measurement. An earlier session had drafted the
 two-stream flush and most of the tests; this one finished it. PR #255.
+
+## 2026-12-10 — A descriptor path with a number too large to be a descriptor is now refused instead of crashing (#256)
+
+The file-writing helper recognises a name such as `/dev/fd/7` as "the handle
+this program already has open as number 7" (#252). It converted the digits in
+the name with Python's `int()` and passed the result to the operating system.
+A handle number is a C `int`, so anything above 2147483647 made the system
+call raise `OverflowError`, and Python refuses to convert more than 4300
+digits at all and raises `ValueError`. The bench scripts only treat `OSError`
+as a failed write. Measured before the change, on macOS with Python 3.12:
+`bench_1000_doc.py --out /dev/fd/999999999999` and the same path given to
+`bench_backpressure.py --out-md` or `--out-json` ended in a traceback with
+exit status 1. So did a path with 4301 digits, 4301 zeros in front of the
+number of a handle that really was open, and a 4301-digit process id in
+`/proc/<pid>/fd/1`. The exception came from the check the scripts make before
+the benchmark starts, so nothing had been run or printed yet.
+
+The helper now reads the number from the digits itself. Leading zeros are
+dropped, as before. If more than ten digits remain, or the value is above
+2147483647, the name is treated as a handle that does not exist, and the
+check and the writer both report "bad file descriptor" with the path in the
+message, which is what they already reported for a small number that is not
+open. The process id in a `/proc` path is compared with this program's own id
+as text, so it is never converted either; an id that is not ours is left to
+the operating system, which reports that the name does not exist or is too
+long. Measured after the change, every one of the commands above prints one
+"could not write report" line and exits with status 2.
+
+The new test file has 180 cases covering the boundary on both sides
+(2147483647 and 2147483648, ten, eleven and twelve digits, 4300 and 4301
+digits, 100000 digits, leading zeros) for the handle number and for the
+process id, through the library functions and through every output flag of
+both scripts. With the source change reverted 125 fail and 55 pass. The 55 are
+all controls for inputs the old code already handled: numbers in range, a
+closed handle, the largest C `int`, short runs of leading zeros, and process
+ids of 4300 digits or fewer. Full suite: 1240 passed and 3 skipped before,
+1420 passed and 3 skipped after, on Python 3.11 and 3.12. Linux was not
+available in the session, so the CI run on the pull request is the Linux
+measurement. The fix follows the shape of rag-production-kit #451, with one
+difference: a process id written with leading zeros still counts as this
+program's own here, as it did before the change.
