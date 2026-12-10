@@ -439,6 +439,15 @@ _STD_STREAMS = {"/dev/stdin": 0, "/dev/stdout": 1, "/dev/stderr": 2}
 _FD_ENTRY = re.compile(r"/(?:dev|proc/(?P<owner>self|thread-self|[0-9]+))/fd/(?P<fd>[0-9]+)")
 _MAX_LINK_HOPS = 40
 
+# A descriptor is a C `int`: the largest is `2**31 - 1`, which has ten digits.
+# A longer run of digits in a descriptor name is never handed to `int()`, which
+# raises `ValueError` past 4300 digits, and a number above the largest is never
+# handed to `fcntl` or `os.dup`, which raise `OverflowError` (#256). Both are
+# `_NO_DESCRIPTOR` instead. See `_descriptor_number`.
+_MAX_DESCRIPTOR = 2**31 - 1
+_MAX_DESCRIPTOR_DIGITS = 10
+_NO_DESCRIPTOR = -1
+
 
 def _descriptor_alias(path: str | Path) -> str | None:
     """The descriptor name *path* is or links to, e.g. `/dev/fd/1`; `None` if it is not one (#252).
@@ -477,15 +486,42 @@ def _descriptor_alias(path: str | Path) -> str | None:
     return None
 
 
+def _descriptor_number(digits: str) -> int:
+    """The descriptor number a run of *digits* in a descriptor name spells (#256).
+
+    Leading zeros do not count, as they do not for `int()`: `/dev/fd/01` is
+    descriptor 1. A number no descriptor can have is `_NO_DESCRIPTOR`: one
+    with more than `_MAX_DESCRIPTOR_DIGITS` digits after the zeros, whatever
+    its length, and a ten-digit one above `_MAX_DESCRIPTOR`. Neither
+    `ValueError` nor `OverflowError` is an `OSError`, which is all the bench
+    scripts' write seams catch, so `--out /dev/fd/999999999999` and `--out
+    /dev/fd/<4301 digits>` were tracebacks at exit 1 where `/dev/fd/197` was
+    the write error at exit 2.
+    """
+    significant = digits.lstrip("0")
+    if len(significant) > _MAX_DESCRIPTOR_DIGITS:
+        return _NO_DESCRIPTOR
+    number = int(significant or "0")
+    return number if number <= _MAX_DESCRIPTOR else _NO_DESCRIPTOR
+
+
 def _own_descriptor(alias: str) -> int | None:
-    """The descriptor number *alias* names in THIS process; `None` for another process's."""
+    """The descriptor number *alias* names in THIS process; `None` for another process's.
+
+    A number too large to be a descriptor is still a name for one of ours, and
+    comes back as `_NO_DESCRIPTOR`, which `_open_descriptor_alias` refuses as
+    it refuses a closed one (#256). The owner is compared with this process's
+    pid as text, leading zeros aside, so a pid of any length is never
+    converted either; one that is not ours stays on the open-by-name path and
+    gets the kernel's own error.
+    """
     if alias in _STD_STREAMS:
         return _STD_STREAMS[alias]
     match = _FD_ENTRY.fullmatch(alias)
     assert match is not None, alias
     owner = match["owner"]
-    if owner in (None, "self", "thread-self") or int(owner) == os.getpid():
-        return int(match["fd"])
+    if owner in (None, "self", "thread-self") or owner.lstrip("0") == str(os.getpid()):
+        return _descriptor_number(match["fd"])
     return None
 
 
@@ -506,9 +542,10 @@ def _open_descriptor_alias(path: str | Path, alias: str) -> int:
     works when the descriptor is a socket, which Linux refuses to reopen.
 
     A descriptor that is closed, or open for reading only (`/dev/stdin` fed
-    from a file), raises `EBADF` naming *path*. The check is made here, before
-    anything is written, so `check_writable` (which calls this and closes the
-    result) and the writer cannot disagree.
+    from a file), raises `EBADF` naming *path*, and so does a number too large
+    to be a descriptor at all (`_NO_DESCRIPTOR`, #256). The check is made
+    here, before anything is written, so `check_writable` (which calls this
+    and closes the result) and the writer cannot disagree.
 
     Another process's descriptor (`/proc/<pid>/fd/N`) cannot be duplicated, so
     it is opened by name and truncated, as `Path.write_text` opens it.
@@ -519,6 +556,10 @@ def _open_descriptor_alias(path: str | Path, alias: str) -> int:
     import fcntl  # POSIX only, and so is every name `_descriptor_alias` matches
 
     try:
+        # Asked first: `fcntl` answers a negative number with a `ValueError`,
+        # where the kernel's answer for it is the `EBADF` raised here.
+        if fd == _NO_DESCRIPTOR:
+            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
         if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
             raise OSError(errno.EBADF, os.strerror(errno.EBADF))
         return os.dup(fd)
@@ -566,7 +607,10 @@ def _flush_standard_streams() -> None:
 
 
 def _stat_through(path: str | Path, alias: str | None) -> os.stat_result:
-    """What a write to *path* lands in: the open descriptor for an alias of our own."""
+    """What a write to *path* lands in: the open descriptor for an alias of our own.
+
+    `os.fstat` answers `_NO_DESCRIPTOR` with `EBADF`, as it answers a closed one.
+    """
     fd = _own_descriptor(alias) if alias is not None else None
     return os.stat(path) if fd is None else os.fstat(fd)
 
