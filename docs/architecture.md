@@ -252,7 +252,10 @@ opened and written directly, with no temp file and no rename: a rename
 cannot be atomic for one and would replace the node (#250). A name for an
 open descriptor (`/dev/stdout`, `/dev/fd/3`) is written through a duplicate
 of that descriptor, at its current position, whether it is open on a
-terminal, a pipe or a file (#252). A directory, a read-only file and a
+terminal, a pipe or a file (#252). `sys.stdout` and `sys.stderr` are
+flushed first, so the report follows the lines the script has already
+printed, also when the descriptor is a different number sharing stdout's
+redirect (`/dev/stderr` under `2>&1`, `/dev/fd/3` under `3>&1`; #254). A directory, a read-only file and a
 socket are refused, before the benchmark runs.
 
 **Why these decisions.**
