@@ -2494,3 +2494,23 @@ context_for_next_session:
   - "NOT_COVERED_an_ordinary_path_that_happens_to_be_what_stdout_is_redirected_to_a_FIFO_or_file_named_on_the_command_line_is_not_a_descriptor_name_and_is_not_flushed_for_not_reproduced_not_filed"
 followups: []
 ---
+
+---
+session: 2026-12-10T08:31Z
+issue: 256
+branch: session/2026-12-10-0822-issue-256
+focus: A_DESCRIPTOR_NAME_NUMBER_ABOVE_THE_LARGEST_C_INT_WAS_AN_OverflowError_AND_PAST_4300_DIGITS_A_ValueError_NOW_IT_NAMES_NO_DESCRIPTOR_AND_IS_REFUSED_AS_EBADF_THE_PID_IS_COMPARED_AS_TEXT
+phase: shipped
+delta:
+  files_changed: 2
+  tests_added: 180
+  suite: "1240 passed 3 skipped -> 1420 passed 3 skipped on 3.11 and on 3.12 (macOS, CI-shaped venvs); ruff check + format clean"
+decisions_made: []
+measured: "origin/main 3d6757b macOS py3.12: check_writable, atomic_write_text and same_file on /dev/fd/N, /proc/self/fd/N, /proc/thread-self/fd/N and /proc/<own pid>/fd/N raised OverflowError for N = 2147483648, ten nines, 11, 12 and 4300 digits and ValueError for 4301 and 100000 digits; 4301 zeros before an open descriptor number and a 4301-digit pid in /proc/<pid>/fd/1 were the same ValueError. bench_1000_doc --out and bench_backpressure --out-md / --out-json with those paths: traceback, exit 1, empty stdout (the pre-flight raised, the benchmark did not run). After: OSError(9) naming the path from the pre-flight and the writer, OSError(9) from same_file, every script flag exit 2 with one stderr line; a 4301-digit foreign pid gets the kernel's ENAMETOOLONG (63 on macOS) at exit 2; an open descriptor behind 4301 or 100000 zeros is written. /dev/fd/2147483647, a closed in-range descriptor, pid 4300 digits and plain 4301-character file names were already exit 2 and are unchanged. Revert (io_utils.py to 3d6757b, pycache cleared, the new file): 125 red / 55 green; green = 24 in-range numbers read from the name, 4 largest-C-int and 4 closed-descriptor refusals, 1 same_file at the largest C int, 6 open-descriptor writes with 0 or 3 zeros and a pid with 0 or 2 zeros, 4 foreign-pid rows of 4300 digits or fewer, 12 script runs on the three already-refused paths. PR number not known when this was written."
+context_for_next_session:
+  - "_descriptor_number_STRIPS_LEADING_ZEROS_AND_RETURNS__NO_DESCRIPTOR_MINUS_ONE_FOR_MORE_THAN_TEN_SIGNIFICANT_DIGITS_OR_A_VALUE_ABOVE_2_31_MINUS_1_so_neither_int_nor_fcntl_nor_dup_sees_it"
+  - "_open_descriptor_alias_CHECKS_FOR_MINUS_ONE_BEFORE_fcntl_BECAUSE_fcntl_ANSWERS_A_NEGATIVE_NUMBER_WITH_ValueError_os_fstat_in__stat_through_answers_it_with_EBADF"
+  - "THE_PROC_OWNER_IS_COMPARED_AS_owner_lstrip_0_EQUALS_str_getpid_SO_A_ZERO_LED_OWN_PID_IS_STILL_OURS_AS_IT_WAS_WITH_int_rag-production-kit_451_compares_the_exact_text_instead"
+  - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_foreign_pid_rows_assert_only_that_the_error_is_an_OSError_naming_the_path_because_the_errno_is_the_platforms"
+followups: []
+---
