@@ -2514,3 +2514,23 @@ context_for_next_session:
   - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_foreign_pid_rows_assert_only_that_the_error_is_an_OSError_naming_the_path_because_the_errno_is_the_platforms"
 followups: []
 ---
+
+---
+session: 2026-12-22T08:49Z
+issue: 259
+branch: session/2026-12-22-0839-issue-259
+focus: A_STDOUT_THAT_CANNOT_ENCODE_THE_REPORT_RAISED_UnicodeEncodeError_BETWEEN_THE_TWO_WRITES_NOW_STDOUT_IS_SWITCHED_TO_backslashreplace_AND_NOTHING_IS_PRINTED_BETWEEN_THE_WRITES
+phase: shipped
+delta:
+  files_changed: 4
+  tests_added: 33
+  suite: "1420 passed 3 skipped -> 1453 passed 3 skipped on 3.11.14 and on 3.12.12 (macOS, CI-shaped venvs); ruff check + format clean"
+decisions_made: []
+measured: "origin/main 4a087a2 macOS py3.11.14, PYTHONIOENCODING=ascii (latin-1, cp1252 and ascii:strict the same): bench_1000_doc --n 4 --out bench.md -> traceback, exit 1, bench.md and no bench.json; bench_backpressure --n 20 --queue-size 2 -> traceback on the first progress line, exit 1, nothing written; bench_1000_doc --help -> traceback under ascii and latin-1 (an em dash); every stderr line already exit 2 with the character escaped, because Python opens stderr with backslashreplace. After: exit 0 with both files for every arm, 2122 and 142 bytes of stdout, the arrow printed as a backslash-u escape; a path with e-acute prints as backslash-xe9 under ascii; utf-8 output unchanged; ascii:replace still prints a question mark. io_utils.tolerate_unencodable(stream) reconfigures errors to backslashreplace only when the handler is strict, surrogateescape or surrogatepass; both scripts call it on sys.stdout first in main(); both scripts now print the report body and the wrote lines after the second write. capture_demo.sh under ascii: exit 1 in its pytest stage before (25 failed, in a git-archive export), exit 0 after. Revert (three source files to 4a087a2 plus a do-nothing stub of the helper so the module imports, pycache cleared): 21 red / 12 green; green = backpressure --help, utf-8, ascii:replace and stderr controls plus 8 helper cases a do-nothing helper satisfies. Scripts only reverted: 15 red / 18 green. PR 261."
+context_for_next_session:
+  - "tolerate_unencodable_IS_CALLED_IN_main_NOT_IN_amain_OR_main_async_so_an_in_process_caller_of_those_keeps_its_own_stream_settings"
+  - "TESTS_FORCE_THE_ENCODING_WITH_PYTHONIOENCODING_IN_A_CHILD_AND_DECODE_THE_CAPTURED_BYTES_STRICTLY_no_named_locale_is_needed"
+  - "NOT_ADDRESSED_a_stdout_that_fails_for_another_reason_closed_pipe_or_full_device_is_an_OSError_reported_as_could_not_write_report_exit_2_after_both_files_are_written"
+  - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_PR_CI_run_is_the_Linux_measurement"
+followups: []
+---
