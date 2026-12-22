@@ -2079,3 +2079,41 @@ change reverted 24 fail and 5 pass; the 5 are controls for behaviour that was
 already correct or that this change leaves alone. Full suite: 1420 passed and
 3 skipped before, 1449 passed and 3 skipped after, on Python 3.11 and 3.12.
 Linux was not run in the session; the change has no platform-specific code.
+
+## 2026-12-22 — A terminal that cannot show the report's characters no longer ends the benchmark half-written (#259)
+
+Both benchmark scripts print to the terminal as they go, and some of what
+they print is not plain ASCII: the report that `bench_1000_doc.py` echoes
+contains `→`, `·`, `×` and `—`, its `--help` text contains `—`, and
+`bench_backpressure.py` prints a `→` in the progress line for each cell. When
+the terminal's encoding has no such character (ASCII or Latin-1, for example
+with `PYTHONIOENCODING=ascii`), Python raises `UnicodeEncodeError` at the
+print. Measured before the change on macOS with Python 3.11:
+`bench_1000_doc.py` wrote the markdown report, failed while echoing it, and
+ended in a traceback with exit status 1 and no JSON file beside the markdown.
+`bench_backpressure.py` failed on its first progress line and wrote nothing.
+`bench_1000_doc.py --help` failed too. An earlier fix (#186) had made the
+"wrote <path>" line safe, but only that line and only for a UTF-8 terminal.
+
+There are two changes. A new helper in `io_utils.py`,
+`tolerate_unencodable`, switches the output stream to print a character it
+cannot encode as an escape such as `→` instead of raising. Both scripts
+call it on standard output before they parse their arguments. It does nothing
+when the stream is already set to a mode that cannot raise, so an operator's
+own choice is kept, and text the terminal can show is printed exactly as
+before. Second, neither script prints anything between writing its two files
+any more: the files are written first and the echo and the "wrote" lines
+follow, in the same order as before. Measured after the change, every command
+above exits with status 0 and both files written. The error lines the scripts
+print needed no change, because Python always opens standard error in the
+escaping mode.
+
+The new test file has 33 cases. The script cases run a child process with the
+encoding forced to ASCII or Latin-1 and check the raw bytes it printed. With
+the source change reverted (and an empty stand-in for the new helper so the
+test file still loads) 21 fail and 12 pass; the 12 are controls for inputs
+that already worked. Full suite: 1420 passed and 3 skipped before, 1453
+passed and 3 skipped after, on Python 3.11 and 3.12. Linux was not available
+in the session, so the CI run on the pull request is the Linux measurement.
+An output stream that fails for another reason, such as a closed pipe, is not
+covered by this change.

@@ -44,6 +44,7 @@ from async_pipelines.io_utils import (  # noqa: E402
     display_path,
     same_file,
     sibling_path,
+    tolerate_unencodable,
 )
 
 #: The workload the README's numbers and the "5-20x" spec range describe. The
@@ -324,10 +325,13 @@ async def amain(args: argparse.Namespace) -> int:
     # exit 2 (write-seam sibling of llm-eval-harness #158/#159).
     try:
         atomic_write_text(out_path, md)
-        print(md)
-        print(f"\nbenchmarks wrote {display_path(out_path)}")
         # Stash raw results next to the markdown for further analysis.
         dump_benchmark_json(json_path, workload=workload, results=results)
+        # Nothing is printed between the two writes (#259): the report body
+        # holds characters an ASCII or Latin-1 stdout cannot encode, and that
+        # print used to end the run with the markdown written and no JSON.
+        print(md)
+        print(f"\nbenchmarks wrote {display_path(out_path)}")
         print(f"raw results wrote {display_path(json_path)}")
     except OSError as e:
         print(f"could not write report: {e}", file=sys.stderr)
@@ -391,6 +395,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Before argparse: `--help` prints an em dash too (#259).
+    tolerate_unencodable(sys.stdout)
     args = build_arg_parser().parse_args(argv)
     return asyncio.run(amain(args))
 

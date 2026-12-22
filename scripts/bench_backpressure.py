@@ -56,6 +56,7 @@ from async_pipelines.io_utils import (  # noqa: E402
     display_path,
     same_file,
     sibling_path,
+    tolerate_unencodable,
 )
 
 
@@ -415,7 +416,6 @@ async def main_async(args: argparse.Namespace) -> int:
     try:
         if args.out_md:
             atomic_write_text(args.out_md, _render_markdown(results))
-            print(f"wrote {display_path(args.out_md)}")
         if args.out_json:
             payload = {
                 "results": [r.to_dict() for r in results],
@@ -423,7 +423,11 @@ async def main_async(args: argparse.Namespace) -> int:
                 "python": sys.version.split()[0],
             }
             atomic_write_text(args.out_json, json.dumps(payload, indent=2))
-            print(f"wrote {display_path(args.out_json)}")
+        # Both "wrote" lines after both writes (#259), so a print that fails
+        # cannot leave the markdown beside no JSON.
+        for path in (args.out_md, args.out_json):
+            if path:
+                print(f"wrote {display_path(path)}")
     except OSError as e:
         print(f"could not write report: {e}", file=sys.stderr)
         return 2
@@ -518,6 +522,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    # The per-cell progress line holds an arrow, which an ASCII or Latin-1
+    # stdout cannot encode: exit 1 with a traceback and nothing written (#259).
+    tolerate_unencodable(sys.stdout)
     args = _build_parser().parse_args()
     return asyncio.run(main_async(args))
 
