@@ -185,7 +185,10 @@ batched modes. Doesn't depend on tool dispatch.
   shorter or longer raises `ValueError` naming the batch (#226), and
   so does a bare `str`/`bytes` output, whatever its length (#229),
   or an unordered `set`/`dict` (#231). A generator or other iterator
-  is read once into a list and passed on (#231).
+  is read once into a list and passed on (#231). The number of inputs
+  is counted before the call, so a caller that drops items from, or
+  appends to, the list it was handed is still held to the number it
+  was sent (#258).
 
 **JSON observability surface (#44).** `Workload.to_dict()` /
 `RunResult.to_dict()` pin the per-instance JSON contract so downstream
