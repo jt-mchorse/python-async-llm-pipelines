@@ -2514,3 +2514,24 @@ context_for_next_session:
   - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_foreign_pid_rows_assert_only_that_the_error_is_an_OSError_naming_the_path_because_the_errno_is_the_platforms"
 followups: []
 ---
+
+---
+session: 2026-12-22T08:43Z
+issue: 258
+branch: session/2026-12-22-0831-issue-258
+focus: THE_226_BATCH_LENGTH_CHECK_READ_THE_LENGTH_OF_THE_LIST_AFTER_THE_CALLER_RETURNED_SO_AN_IN_PLACE_DROP_PASSED_NOW_THE_COUNT_IS_TAKEN_BEFORE_THE_CALL_AND_run_pipeline_COUNTS_ITS_DOCS_BEFORE_THE_RUN
+phase: shipped
+delta:
+  files_changed: 3
+  tests_added: 29
+  suite: "1420 passed 3 skipped -> 1449 passed 3 skipped on 3.11.14 and on 3.12.12 (macOS, CI-shaped venvs); ruff check + format clean"
+decisions_made: []
+measured: "origin/main 4a087a2 macOS py3.11.14 and py3.12.12, 8 docs, batch_size 4, concurrency 1: llm1_batch dropping a blank doc from its argument in place and answering for the rest -> 7 outputs, no error, run_pipeline n_docs 8; llm2_batch doing items.pop() -> 6 outputs; either caller appending to its argument and answering for five -> 10 outputs; either caller answering for four and then appending or clearing -> ValueError naming batch 0 of 5 items or of 0 items; run_pipeline over a pipeline that drains its input -> n_docs 0, docs_per_second 0.0. After: the in-place drop, the pop and the append-and-answer-for-five are ValueError naming 3 or 5 outputs for batch 0 of 4 items; answer-then-append and answer-then-clear return 8 outputs in document order; the draining pipeline reports n_docs 8. Revert (benchmark.py to 4a087a2, pycache cleared, the 29 new tests): 24 red / 5 green on both interpreters; green = 2 reverse rows where the length does not change, 2 isolation controls (the caller's docs and the list llm1_batch returned are not reached by a caller's writes), 1 test recording that a reorder with the right count is not detected. PR 260."
+context_for_next_session:
+  - "_check_batch_len_TAKES_n_sent_AN_INT_COUNTED_IN_process_batch_BEFORE_llm1_batch_IS_CALLED_AND_REUSED_FOR_llm2_batch_BECAUSE_mids_HAS_PASSED_THE_SAME_CHECK"
+  - "NO_COPY_IS_PASSED_TO_A_BATCH_CALLER_the_list_is_already_the_pipelines_own_slice_or_its_own_copy_of_llm1_output_and_nothing_is_read_from_it_after_the_call"
+  - "NOT_DETECTED_AND_STATED_IN_THE_DOCSTRING_a_caller_that_reorders_its_argument_and_answers_in_the_new_order_returns_the_right_count"
+  - "run_pipeline_STILL_HANDS_pipeline.run_ITS_OWN_LIST_COPY_OF_docs_only_the_count_is_taken_before_the_run"
+  - "LINUX_WAS_NOT_RUN_LOCALLY_the_change_has_no_platform_specific_code"
+followups: []
+---

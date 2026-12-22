@@ -2039,3 +2039,43 @@ available in the session, so the CI run on the pull request is the Linux
 measurement. The fix follows the shape of rag-production-kit #451, with one
 difference: a process id written with leading zeros still counts as this
 program's own here, as it did before the change.
+
+## 2026-12-22 — The batch length check now counts the batch before the caller can change it (#258)
+
+The batched pipeline sends documents to a "batch caller" in groups and expects
+one output back per document, in order. Since #226 it raises an error when a
+caller returns too few or too many. That check compared the number of outputs
+with the length of the list the caller had been given, and it read that length
+after the caller returned. A caller is free to change the list it receives. If
+it removed rejected documents from that list and answered for the rest, both
+numbers shrank together and the check passed. Measured before the change, with
+8 documents in batches of 4 on Python 3.11 and 3.12: a first-stage caller that
+removed one blank document in place produced 7 outputs with no error, and
+`run_pipeline` still reported 8 documents; a second-stage caller that called
+`items.pop()` produced 6; a caller that appended an item and answered for all
+five produced 10. The check was also wrong in the other direction: a caller
+that returned the right four outputs and then appended to or cleared its list
+was refused with a message about "5 items" or "0 items".
+
+The pipeline now counts each batch before the first call and holds both
+callers to that number. `run_pipeline` had the same habit with the whole
+document list, so a pipeline that emptied the list it was handed was reported
+as having processed 0 documents at 0.0 documents per second; it now counts the
+documents before the run. Measured after the change, the three silent cases
+raise the error naming batch 0 of 4 items, the two wrongly refused cases
+return 8 outputs in document order, and the emptied-list case reports 8.
+
+The callers are not given an extra copy of their batch. The list a caller
+receives was already made by the pipeline for that call, so writing to it does
+not touch the list the user passed in, and after this change the pipeline
+reads nothing from it once the call has returned. Two tests pin that. One
+thing is still not caught and is now written in the class's documentation: a
+caller that reorders its list and answers in the new order returns the right
+number of outputs, and the pipeline, which matches outputs to documents by
+position, cannot tell.
+
+There are 29 new tests in `tests/test_batch_caller_length.py`. With the source
+change reverted 24 fail and 5 pass; the 5 are controls for behaviour that was
+already correct or that this change leaves alone. Full suite: 1420 passed and
+3 skipped before, 1449 passed and 3 skipped after, on Python 3.11 and 3.12.
+Linux was not run in the session; the change has no platform-specific code.
