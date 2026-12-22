@@ -352,6 +352,17 @@ class BatchedAsyncPipeline:
     raises too (#229), even when its length matches the batch, and so does an
     unordered ``set`` or ``dict`` (#231). A generator or other iterator is
     accepted and read once.
+
+    The count is taken before the call (#258). It used to be read off the list
+    after the caller returned, so a caller that dropped items from its argument
+    in place shortened both sides and passed, and one that returned the right
+    number and then appended to or cleared its argument was refused. The list
+    a caller receives is the pipeline's own: a slice of its copy of `docs` for
+    `llm1_batch`, its copy of `llm1_batch`'s output for `llm2_batch`. Writing
+    to it changes neither the caller's `docs` nor anything the pipeline reads
+    afterwards. Outputs are matched to the items as sent, by position, so a
+    caller that reorders its argument and answers in the new order is not
+    detected.
     """
 
     name = "async+batched"
@@ -390,11 +401,15 @@ class BatchedAsyncPipeline:
 
         async def process_batch(index: int) -> list[str]:
             batch = batches[index]
+            # Counted before each call (#258): a caller may write to the list it
+            # is handed, and `len()` after the call measures what it left there.
+            n_sent = len(batch)
             # Before `llm2_batch` sees `mids`: a misaligned batch is never sent on.
             # Each check returns the list it read, so a generator is consumed once.
-            mids = _check_batch_len("llm1_batch", index, batch, await self.llm1_batch(batch))
+            mids = _check_batch_len("llm1_batch", index, n_sent, await self.llm1_batch(batch))
+            # `mids` has `n_sent` items here, so the same number holds for llm2.
             outs = await self.llm2_batch(mids)
-            return _check_batch_len("llm2_batch", index, mids, outs)
+            return _check_batch_len("llm2_batch", index, n_sent, outs)
 
         outs = await process(range(len(batches)), process_batch, concurrency=self.concurrency)
         # Flatten preserving order; each batch result is already in the
@@ -406,7 +421,7 @@ class BatchedAsyncPipeline:
         return flat
 
 
-def _check_batch_len(caller: str, index: int, sent: list[str], got: object) -> list[str]:
+def _check_batch_len(caller: str, index: int, n_sent: int, got: object) -> list[str]:
     """Return a batch caller's output as a list, one output per input (#226).
 
     A bare ``str`` is one output, not ``len(str)`` of them (#229): one whose
@@ -428,6 +443,10 @@ def _check_batch_len(caller: str, index: int, sent: list[str], got: object) -> l
     endless generator raises instead of hanging. The list is what is returned
     and passed on, so `llm2_batch` gets a ``list`` whatever ``llm1_batch``
     returned, and a one-shot iterator is never read twice.
+
+    `n_sent` is the number of items sent, counted by the caller of this
+    function before the batch call (#258), not the list that was sent: a batch
+    caller can shorten or lengthen that list in place.
     """
     name = f"{caller} output for batch {index}"
     _refuse_bare_string(name, got)
@@ -439,21 +458,21 @@ def _check_batch_len(caller: str, index: int, sent: list[str], got: object) -> l
     if isinstance(got, Collection):
         outputs = list(got)
     elif isinstance(got, Iterable):
-        outputs = list(itertools.islice(got, len(sent) + 1))
-        if len(outputs) > len(sent):
+        outputs = list(itertools.islice(got, n_sent + 1))
+        if len(outputs) > n_sent:
             raise ValueError(
-                f"{caller} returned more than {len(sent)} outputs for batch {index} of "
-                f"{len(sent)} items; expected {len(sent)} (one per input, in input order)"
+                f"{caller} returned more than {n_sent} outputs for batch {index} of "
+                f"{n_sent} items; expected {n_sent} (one per input, in input order)"
             )
     else:
         raise ValueError(
             f"{name} must be a collection of items, not {type(got).__name__}: "
             "return a list with one output per input"
         )
-    if len(outputs) != len(sent):
+    if len(outputs) != n_sent:
         raise ValueError(
-            f"{caller} returned {len(outputs)} outputs for batch {index} of {len(sent)} items; "
-            f"expected {len(sent)} (one per input, in input order)"
+            f"{caller} returned {len(outputs)} outputs for batch {index} of {n_sent} items; "
+            f"expected {n_sent} (one per input, in input order)"
         )
     return outputs
 
@@ -546,12 +565,16 @@ async def run_pipeline(pipeline: Any, docs: Iterable[str]) -> RunResult:
     # while the batched one failed in `_chunk` with none. The timed workload is
     # this list for every pipeline, as `process` reads any iterable once (#231).
     docs = list(docs)
+    # Counted before the run (#258). `pipeline` is `Any` and is handed this
+    # list: one that drains it (`while docs: docs.pop()`) made every call and
+    # was then reported as `n_docs: 0` at `0.0` docs/s.
+    n_docs = len(docs)
     t0 = time.perf_counter()
     await pipeline.run(docs)
     elapsed = time.perf_counter() - t0
     return RunResult(
         pipeline_name=pipeline.name,
-        n_docs=len(docs),
+        n_docs=n_docs,
         duration_seconds=elapsed,
         # `None`, not `0.0`, when the run took no measurable time. This is the
         # rule `attach_speedup` already applies to the other field derived from
@@ -570,7 +593,7 @@ async def run_pipeline(pipeline: Any, docs: Iterable[str]) -> RunResult:
         # An empty `docs` list with a non-zero elapsed is deliberately NOT this
         # case: `0.0` docs/s is truthful there, because zero documents really
         # were processed.
-        docs_per_second=(len(docs) / elapsed) if elapsed > 0 else None,
+        docs_per_second=(n_docs / elapsed) if elapsed > 0 else None,
     )
 
 

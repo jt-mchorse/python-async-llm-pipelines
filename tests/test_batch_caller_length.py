@@ -379,3 +379,274 @@ def test_an_ordered_collection_is_still_accepted(shape: Any) -> None:
     # Controls: ordered and sized, so neither refused nor re-read.
     out = asyncio.run(_pipeline(_reply(shape), _reply(shape), batch_size=3).run(_DOCS))
     assert out == [f"{doc}++" for doc in _DOCS]
+
+
+# --- #258: the count is taken before the call, not read off the list after ---
+#
+# The check compared the output with the same list object the caller had been
+# handed. Measured on `main` (4a087a2, py3.11.14 and 3.12.12), 8 docs,
+# `batch_size=4`: `llm1_batch` doing `items[:] = [kept]` and answering for what
+# was left -> 7 outputs, no error; `llm2_batch` doing `items.pop()` -> 6;
+# either caller doing `items.append("extra")` and answering for five -> 10.
+# The other direction: the right four outputs followed by `items.append(...)`
+# or `items.clear()` -> "returned 4 outputs for batch 0 of 5 items" / "of 0".
+# And `run_pipeline` over a pipeline that drains its input -> `n_docs: 0`.
+
+
+def _drop_blank(items: list[str]) -> None:
+    items[:] = [item for item in items if item.strip()]
+
+
+def _pop(items: list[str]) -> None:
+    items.pop()
+
+
+def _del_first(items: list[str]) -> None:
+    del items[0]
+
+
+def _append(items: list[str]) -> None:
+    items.append("extra")
+
+
+def _insert_first(items: list[str]) -> None:
+    items.insert(0, "extra")
+
+
+def _mutate_then_answer(mutate: Callable[[list[str]], None]) -> BatchCaller:
+    """Change the argument in place, then return one output per item left in it."""
+
+    async def caller(items: list[str]) -> list[str]:
+        mutate(items)
+        return [f"{item}+" for item in items]
+
+    return caller
+
+
+def _answer_then_mutate(mutate: Callable[[list[str]], None]) -> BatchCaller:
+    """Return one output per item as sent, having changed the argument afterwards."""
+
+    async def caller(items: list[str]) -> list[str]:
+        outs = [f"{item}+" for item in items]
+        mutate(items)
+        return outs
+
+    return caller
+
+
+# "d2" is replaced by a blank so `_drop_blank` has something to drop in batch 0.
+_DOCS_WITH_BLANK = ["d0", "d1", " ", "d3", "d4", "d5", "d6", "d7"]
+
+_SHRINKS = [
+    pytest.param(_drop_blank, id="slice-assign"),
+    pytest.param(_pop, id="pop"),
+    pytest.param(_del_first, id="del"),
+]
+_GROWS = [
+    pytest.param(_append, id="append"),
+    pytest.param(_insert_first, id="insert"),
+]
+
+
+@pytest.mark.parametrize("mutate", _SHRINKS)
+def test_llm1_batch_that_drops_items_from_its_argument_in_place_is_refused(mutate: Any) -> None:
+    llm2 = _Caller()
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(_pipeline(_mutate_then_answer(mutate), llm2).run(list(_DOCS_WITH_BLANK)))
+    err = _only_value_error(exc.value)
+    assert str(err) == (
+        "llm1_batch returned 3 outputs for batch 0 of 4 items; "
+        "expected 4 (one per input, in input order)"
+    )
+    assert llm2.sent == []
+
+
+@pytest.mark.parametrize("mutate", _SHRINKS)
+def test_llm2_batch_that_drops_items_from_its_argument_in_place_is_refused(mutate: Any) -> None:
+    # llm1 passes its input through unchanged so the blank doc reaches llm2 as a
+    # blank, which is what the slice-assign caller drops.
+    async def passthrough(items: list[str]) -> list[str]:
+        return list(items)
+
+    pipeline = _pipeline(passthrough, _mutate_then_answer(mutate))
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(pipeline.run(list(_DOCS_WITH_BLANK)))
+    err = _only_value_error(exc.value)
+    assert str(err) == (
+        "llm2_batch returned 3 outputs for batch 0 of 4 items; "
+        "expected 4 (one per input, in input order)"
+    )
+
+
+@pytest.mark.parametrize("mutate", _GROWS)
+def test_llm1_batch_that_grows_its_argument_and_answers_for_all_of_it_is_refused(
+    mutate: Any,
+) -> None:
+    llm2 = _Caller()
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(_pipeline(_mutate_then_answer(mutate), llm2).run(list(_DOCS)))
+    err = _only_value_error(exc.value)
+    assert str(err) == (
+        "llm1_batch returned 5 outputs for batch 0 of 4 items; "
+        "expected 4 (one per input, in input order)"
+    )
+    assert llm2.sent == []
+
+
+@pytest.mark.parametrize("mutate", _GROWS)
+def test_llm2_batch_that_grows_its_argument_and_answers_for_all_of_it_is_refused(
+    mutate: Any,
+) -> None:
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(_pipeline(_Caller(), _mutate_then_answer(mutate)).run(list(_DOCS)))
+    err = _only_value_error(exc.value)
+    assert str(err) == (
+        "llm2_batch returned 5 outputs for batch 0 of 4 items; "
+        "expected 4 (one per input, in input order)"
+    )
+
+
+def test_a_grown_argument_answered_by_a_generator_is_refused_too() -> None:
+    # The iterator branch reads one item past the count; that count is the one
+    # taken before the call as well.
+    async def caller(items: list[str]) -> Any:
+        items.append("extra")
+        return (f"{item}+" for item in items)
+
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(_pipeline(caller, _Caller()).run(list(_DOCS)))
+    err = _only_value_error(exc.value)
+    assert str(err) == (
+        "llm1_batch returned more than 4 outputs for batch 0 of 4 items; "
+        "expected 4 (one per input, in input order)"
+    )
+
+
+def test_an_in_place_drop_in_a_ragged_last_batch_is_named_with_its_own_size() -> None:
+    # batch_size=3 over 8 docs: batch 2 has 2 items. Only that one is shortened.
+    calls = 0
+
+    async def pop_on_third(items: list[str]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            items.pop()
+        return [f"{item}+" for item in items]
+
+    with pytest.raises(ExceptionGroup) as exc:
+        asyncio.run(_pipeline(pop_on_third, _Caller(), batch_size=3).run(list(_DOCS)))
+    err = _only_value_error(exc.value)
+    assert str(err).startswith("llm1_batch returned 1 outputs for batch 2 of 2 items; expected 2")
+
+
+@pytest.mark.parametrize(
+    ("llm1_mutate", "llm2_mutate"),
+    [(_pop, None), (None, _pop), (_append, None), (None, _append)],
+    ids=["llm1-pop", "llm2-pop", "llm1-append", "llm2-append"],
+)
+def test_run_pipeline_produces_no_result_for_an_in_place_resize(
+    llm1_mutate: Any, llm2_mutate: Any
+) -> None:
+    # Was a `RunResult` with `n_docs=8` over 6 or 10 outputs.
+    llm1 = _mutate_then_answer(llm1_mutate) if llm1_mutate else _Caller()
+    llm2 = _mutate_then_answer(llm2_mutate) if llm2_mutate else _Caller()
+    result = None
+    with pytest.raises(ExceptionGroup) as exc:
+        result = asyncio.run(run_pipeline(_pipeline(llm1, llm2), list(_DOCS)))
+    _only_value_error(exc.value)
+    assert result is None
+
+
+# A caller that answers for the items as sent and then writes to its argument
+# has done nothing wrong: the list is the pipeline's own and is not read again.
+_AFTERWARDS = [
+    pytest.param(_append, id="append"),
+    pytest.param(_pop, id="pop"),
+    pytest.param(list.clear, id="clear"),
+    # Same length before and after, so this one was accepted before #258 too.
+    pytest.param(list.reverse, id="reverse-control"),
+]
+
+
+@pytest.mark.parametrize("mutate", _AFTERWARDS)
+def test_llm1_batch_that_writes_to_its_argument_after_answering_is_accepted(mutate: Any) -> None:
+    llm2 = _Caller()
+    out = asyncio.run(_pipeline(_answer_then_mutate(mutate), llm2, batch_size=3).run(list(_DOCS)))
+    # Outputs line up with the documents as sent, and llm2 saw llm1's outputs,
+    # not whatever llm1 left in its argument.
+    assert out == [f"{doc}++" for doc in _DOCS]
+    assert llm2.sent == [["d0+", "d1+", "d2+"], ["d3+", "d4+", "d5+"], ["d6+", "d7+"]]
+
+
+@pytest.mark.parametrize("mutate", _AFTERWARDS)
+def test_llm2_batch_that_writes_to_its_argument_after_answering_is_accepted(mutate: Any) -> None:
+    pipeline = _pipeline(_Caller(), _answer_then_mutate(mutate), batch_size=3)
+    assert asyncio.run(pipeline.run(list(_DOCS))) == [f"{doc}++" for doc in _DOCS]
+
+
+def test_a_caller_writing_to_its_argument_does_not_reach_the_callers_docs() -> None:
+    # Control (held before #258): `llm1_batch` is handed a slice of the pipeline's
+    # own copy of `docs`, so clearing it leaves the list the caller passed alone.
+    docs = list(_DOCS)
+    pipeline = _pipeline(_answer_then_mutate(list.reverse), _answer_then_mutate(list.reverse))
+    asyncio.run(pipeline.run(docs))
+    assert docs == _DOCS
+
+
+def test_llm2_writing_to_its_argument_does_not_reach_the_list_llm1_returned() -> None:
+    # Control (held before #258): `llm2_batch` is handed the pipeline's copy of
+    # `llm1_batch`'s output, so a caller that keeps what it returned (a cache)
+    # does not see llm2's writes.
+    returned: list[list[str]] = []
+
+    async def keeping_llm1(items: list[str]) -> list[str]:
+        outs = [f"{item}+" for item in items]
+        returned.append(outs)
+        return outs
+
+    asyncio.run(_pipeline(keeping_llm1, _answer_then_mutate(list.reverse)).run(list(_DOCS)))
+    assert returned == [["d0+", "d1+", "d2+", "d3+"], ["d4+", "d5+", "d6+", "d7+"]]
+
+
+def test_a_caller_that_reorders_its_argument_and_answers_in_the_new_order_is_not_detected() -> None:
+    # Stated, not endorsed: outputs are matched by position and the count is
+    # right, so nothing here can tell. `BatchedAsyncPipeline`'s docstring says so.
+    out = asyncio.run(_pipeline(_mutate_then_answer(list.reverse), _Caller()).run(list(_DOCS)))
+    assert out == ["d3++", "d2++", "d1++", "d0++", "d7++", "d6++", "d5++", "d4++"]
+
+
+class _DrainingPipeline:
+    """A third-party pipeline that consumes the list it is handed."""
+
+    name = "draining"
+
+    def __init__(self) -> None:
+        self.processed = 0
+
+    async def run(self, docs: list[str]) -> list[str]:
+        out = []
+        while docs:
+            out.append(docs.pop(0) + "+")
+            self.processed += 1
+        return out
+
+
+def test_run_pipeline_counts_the_docs_it_was_given_when_the_pipeline_drains_them() -> None:
+    # Was `n_docs: 0` and `docs_per_second: 0.0` after all 8 were processed.
+    pipeline = _DrainingPipeline()
+    result = asyncio.run(run_pipeline(pipeline, list(_DOCS)))
+    assert pipeline.processed == 8
+    assert result.n_docs == 8
+    # `None` when the clock did not advance (#94); never the 0.0 of "no docs".
+    assert result.docs_per_second is None or result.docs_per_second > 0
+
+
+def test_run_pipeline_counts_the_docs_it_was_given_when_the_pipeline_appends_to_them() -> None:
+    class Appending:
+        name = "appending"
+
+        async def run(self, docs: list[str]) -> list[str]:
+            docs.append("extra")
+            return docs
+
+    assert asyncio.run(run_pipeline(Appending(), list(_DOCS))).n_docs == 8
