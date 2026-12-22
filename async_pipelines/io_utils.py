@@ -328,6 +328,34 @@ def display_path(path: str | Path) -> str:
     return os.fsencode(path).decode("utf-8", "backslashreplace")
 
 
+#: The codec error handlers under which a write to a text stream can raise.
+_RAISING_ERROR_HANDLERS = frozenset({"strict", "surrogateescape", "surrogatepass"})
+
+
+def tolerate_unencodable(stream: object) -> None:
+    """Make *stream* print what its encoding lacks as `\\uXXXX`, not raise (#259).
+
+    `display_path` (#186) covers one line and one encoding. The bench scripts
+    also print a report body, progress lines and `--help` text holding `→`,
+    `·`, `×` and `—`, and a stdout that is ASCII or Latin-1
+    (`PYTHONIOENCODING=ascii`, `LC_ALL=en_US.ISO8859-1`) raised
+    `UnicodeEncodeError` on the first of them: a traceback at exit 1 after the
+    benchmark had run, with the markdown written and no JSON. That error is a
+    `ValueError`, so the scripts' `except OSError` never saw it.
+
+    Only a handler that can raise is replaced, so an operator's own
+    `PYTHONIOENCODING=ascii:replace` is kept, and text the stream can encode
+    is printed exactly as before. `sys.stderr` needs no call: Python opens it
+    with `backslashreplace` whatever the locale. A stream with no
+    `reconfigure` (None, a `StringIO`) or one that refuses it is left alone.
+    """
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None or getattr(stream, "errors", None) not in _RAISING_ERROR_HANDLERS:
+        return
+    with contextlib.suppress(ValueError, OSError):  # closed or detached
+        reconfigure(errors="backslashreplace")
+
+
 # File mode (#124, portfolio-ops#81). This helper used to create its temp file
 # with `tempfile.NamedTemporaryFile`, which always opens 0600 regardless of the
 # umask, and `os.replace` carries the temp file's mode onto the target. So every
