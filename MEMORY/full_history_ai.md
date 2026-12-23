@@ -2555,3 +2555,24 @@ context_for_next_session:
   - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_PR_CI_run_is_the_Linux_measurement"
 followups: []
 ---
+
+---
+session: 2026-12-23T08:43Z
+issue: 262
+branch: session/2026-12-23-0830-issue-262
+focus: WITH_DESCRIPTOR_2_CLOSED_sys_stderr_IS_None_AND_EVERY_ERROR_LINE_AND_ARGPARSE_USAGE_BLOCK_WENT_TO_STDOUT_NOW_BOTH_BENCH_MAINS_RUN_INSIDE_standing_in_for_a_missing_stderr
+phase: shipped
+delta:
+  files_changed: 4
+  tests_added: 32
+  suite: "1485 collected -> 1514 passed 3 skipped on 3.11.14 and on 3.12.12 (macOS, CI-shaped venvs); ruff check + format clean"
+decisions_made: []
+measured: "origin/main 76acacf macOS py3.11.14 and py3.12.12, each command with fd 2 on /dev/null and with fd 2 closed: stdout bytes 0/92 for bench_1000_doc --out /dev/stdout, 0/52 for bench_backpressure --n 0, 0/306 for --bogus, and 0/41 to 0/174 for eight more error rows, all exit 2/2; bench_backpressure --out-md /dev/stderr --out-json a.json exit 0/2 with a.json written/not written (Errno 6). Under 2>&- the asyncio kqueue selector was fd 2, the socketpair 3 and 4, every atomic_write_text temp file fd 5; no output file was opened on fd 2. After: every row 0/0 bytes at 2/2, the /dev/stderr row 0/0 exit with 106/106 bytes and a.json in both, fd 2 the null device during the write, temp files fd 6, fd 2 closed and sys.stderr None again after main. Revert (3 source files to 76acacf) 24 red / 8 green controls; scripts-only revert 18 red; stream kept without the fd 2 step 6 red."
+context_for_next_session:
+  - "standing_in_for_a_missing_stderr_IS_A_DECORATOR_ON_main_IN_BOTH_SCRIPTS_NOT_ON_amain_OR_main_async_it_restores_None_and_closes_fd_2_again_on_exit"
+  - "IN_THIS_REPO_THE_EVENT_LOOP_SELECTOR_NOT_A_TEMP_FILE_TOOK_FD_2_because_asyncio.run_starts_before_any_file_is_opened"
+  - "TEST_CHILDREN_RUN_IN_A_SCRATCH_CWD_WITH_EXPLICIT_OUT_PATHS_so_the_conftest_docs_guard_holds_and_the_1000_--out_/dev/stdout_row_skips_when_/dev_is_writable"
+  - "NOT_RUN_scripts/capture_demo.sh_under_2>&-_its_first_stage_is_the_whole_pytest_suite"
+  - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_PR_CI_run_is_the_Linux_measurement_the_selector_there_is_epoll"
+followups: []
+---
