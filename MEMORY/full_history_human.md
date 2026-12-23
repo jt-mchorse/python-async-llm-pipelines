@@ -2117,3 +2117,44 @@ passed and 3 skipped after, on Python 3.11 and 3.12. Linux was not available
 in the session, so the CI run on the pull request is the Linux measurement.
 An output stream that fails for another reason, such as a closed pipe, is not
 covered by this change.
+
+## 2026-12-23 — With no standard error, the bench scripts no longer print their error lines to standard output (#262)
+
+Some cron wrappers and daemons start a program with standard error closed
+(`2>&-` in a shell). Python then sets `sys.stderr` to `None`, and a
+`print(..., file=None)` writes to standard output instead. Every error line
+the two bench scripts print, and the usage text argparse prints for a
+mistyped flag, was therefore written to standard output, at the same exit
+status. Measured before the change on macOS with Python 3.11 and 3.12:
+`bench_backpressure.py --n 0` printed 52 bytes to standard output and
+`--bogus` printed 306, where the same commands with standard error sent to
+`/dev/null` print none. Eleven commands behaved this way.
+
+The issue asked for one more measurement: whether an output file is opened on
+descriptor 2 in that mode, as it was in three sibling repos. Here it is not.
+Both scripts start the asyncio event loop before they open any file, and the
+loop's internal selector takes descriptor 2; the report's temporary file is
+descriptor 5. That had one visible effect: `bench_backpressure.py --out-md
+/dev/stderr --out-json a.json` succeeds when standard error is `/dev/null`,
+but with it closed the report was written to the selector, which failed, and
+the run exited with status 2 and no JSON file.
+
+The change adds `standing_in_for_a_missing_stderr` to `io_utils.py`, the same
+helper already merged in llm-eval-harness and chunking-strategies-lab, and
+applies it to `main` in both scripts. While `main` runs, a missing
+`sys.stderr` is replaced by a stream that discards what it is given, and a
+closed descriptor 2 is opened on the null device. Both are put back when
+`main` ends, so a program that calls `main` itself keeps its own settings. A
+standard error that exists is not touched. Measured after the change, all
+eleven commands print nothing to standard output in either mode, and the
+`/dev/stderr` command exits 0 with its JSON file in both.
+
+The new test file has 32 cases. Each command runs in a child process whose
+descriptor 2 is really closed and is compared with the same command run with
+standard error on the null device. With the three source files reverted, 24
+fail and 8 pass; the 8 are controls for commands that already behaved the
+same. Full suite: 1485 tests collected before, 1514 passed and 3 skipped
+after, on Python 3.11 and 3.12. Linux was not available in the session, so
+the CI run on the pull request is the Linux measurement. The demo shell
+script was not run as a whole with standard error closed, because its first
+stage is the whole test suite.
