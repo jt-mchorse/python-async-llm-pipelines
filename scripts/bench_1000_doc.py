@@ -44,6 +44,7 @@ from async_pipelines.io_utils import (  # noqa: E402
     display_path,
     same_file,
     sibling_path,
+    standing_in_for_a_missing_stderr,
     tolerate_unencodable,
 )
 
@@ -394,6 +395,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
+# Around all of `main`, argparse included: with no stderr (`2>&-`) the error
+# lines and the usage block were printed to stdout (#262).
+@standing_in_for_a_missing_stderr()
 def main(argv: list[str] | None = None) -> int:
     # Before argparse: `--help` prints an em dash too (#259).
     tolerate_unencodable(sys.stdout)

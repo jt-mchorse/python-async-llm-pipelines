@@ -56,6 +56,7 @@ from async_pipelines.io_utils import (  # noqa: E402
     display_path,
     same_file,
     sibling_path,
+    standing_in_for_a_missing_stderr,
     tolerate_unencodable,
 )
 
@@ -521,6 +522,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+# Around all of `main`, argparse included: with no stderr (`2>&-`) the error
+# lines and the usage block were printed to stdout (#262).
+@standing_in_for_a_missing_stderr()
 def main() -> int:
     # The per-cell progress line holds an arrow, which an ASCII or Latin-1
     # stdout cannot encode: exit 1 with a traceback and nothing written (#259).
