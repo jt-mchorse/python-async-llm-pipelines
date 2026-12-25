@@ -2576,3 +2576,24 @@ context_for_next_session:
   - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_PR_CI_run_is_the_Linux_measurement_the_selector_there_is_epoll"
 followups: []
 ---
+
+---
+session: 2026-12-25T08:43Z
+issue: 265
+branch: session/2026-12-25-0834-issue-265
+focus: run_pipeline_READ_pipeline.name_WHEN_IT_BUILT_THE_RunResult_AFTER_THE_RUN_SO_A_PIPELINE_WITHOUT_IT_MADE_EVERY_LLM_CALL_AND_THEN_RAISED_NOW_name_AND_run_ARE_READ_BEFORE_docs_IS_MATERIALISED
+phase: shipped
+delta:
+  files_changed: 2
+  tests_added: 9
+  suite: "1523 passed 3 skipped on 3.11.14 and on 3.12.12 (macOS, CI-shaped venvs), before and after the commit; ruff check + format clean; the baseline count was not re-measured"
+decisions_made: []
+measured: "origin/main eb5176a macOS py3.11.14 and py3.12.12, a class with run and no name, 50 docs, one FakeLLM: AttributeError 'TwoStage' object has no attribute 'name' after 50 LLM calls. After: the same AttributeError after 0 calls. A run that rebinds self.name was reported under the new name and one that deletes it raised after 50 calls; both now report the name read before the run. A generator passed as docs to a pipeline without name or without run had all 50 items taken before; none after. Revert (benchmark.py to eb5176a, pycache cleared, the 9 new tests): 5 red / 4 green on both interpreters; green = a third-party pipeline that has a name, and the three shipped pipelines keeping their names. PR 266."
+context_for_next_session:
+  - "run_pipeline_BINDS_name_AND_run_AFTER_THE_BARE_STRING_REFUSAL_AND_BEFORE_list(docs)_so_a_bare_string_is_still_refused_first_and_a_missing_attribute_leaves_a_one_shot_docs_unread"
+  - "THE_ERROR_IS_PYTHONS_OWN_AttributeError_no_wrapper_message_it_names_the_attribute_and_the_class"
+  - "SEARCHED_AND_LEFT_ALONE_bench_backpressure_run_one_reads_only_its_own_metrics_and_arguments_after_stream_and_make_batch_caller_reads_llm.call_id_after_a_sleep_through_getattr_with_a_default"
+  - "NOT_CHECKED_that_name_is_a_str_the_issue_did_not_ask"
+  - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_change_has_no_platform_specific_code"
+followups: []
+---
