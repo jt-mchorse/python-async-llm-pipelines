@@ -2190,3 +2190,43 @@ The new test file has 9 cases. With `benchmark.py` restored from `main`, 5
 fail and 4 pass; the 4 are controls for pipelines that have a name. Full
 suite: 1523 passed and 3 skipped on Python 3.11 and 3.12. Linux was not
 available in the session. `name` is not checked to be a string.
+
+## 2026-12-25 — The `PipelineError` docstring and the README's stream input bound now say what the code does (#264)
+
+Two statements the package made about itself were wrong. Neither was a bug in
+behaviour, and this session changed no behaviour.
+
+The first was the docstring of `PipelineError`, which said the class was
+"currently reserved for future use". That text dates from the first commit.
+Since then all three primitives have come to produce the class.
+`dispatch_tool_calls` re-raises a failing tool as a `PipelineError` with the
+original exception as its cause. `process` and `stream` create one when `fn`
+raises `CancelledError` although nobody cancelled the pipeline, and `stream`
+does the same for its source. The docstring now lists those cases per
+primitive, says that `process` and `stream` otherwise pass `fn`'s own
+exception through inside an `ExceptionGroup`, and mentions the timeout
+subclass. Issue #90, which asks whether these shapes should be unified, is
+still open; the docstring describes today's behaviour and takes no side.
+
+The second was the README's bound on how far `stream`'s producer can get
+ahead. It said `queue_size` items, plus `concurrency` in flight, in three
+places. The producer has already taken an item from the source when it finds
+the queue full, and it holds that item until there is room, so the real
+figures are one higher. Measured with every `fn` call parked on an event: at
+`queue_size=50` and `concurrency=10`, 51 items had left the source without
+being started and 61 without being finished, where the README gave 50 and 60.
+Two existing tests already used the higher number. The README now states
+`queue_size + 1` and `queue_size + 1 + concurrency`, with a worked example for
+its own snippet, and says that the `max_queue_depth` metric reads the queue
+and so does not count the held item.
+
+The new test file has 33 cases. The bound is measured without sleeps or
+timing thresholds: the test counts pulls, starts and finishes, and treats the
+run as stalled after ten event-loop steps with no new pull. The README tests
+read each bound expression out of the README, evaluate it for five settings
+and compare it with the measurement, so a reworded sentence with the wrong
+number fails. With the README and `core.py` restored to the previous commit,
+17 of the 33 fail and 16 pass on both Python 3.11 and 3.12; the 16 are
+controls that only exercise behaviour, which did not change. Full suite: 1547
+passed and 3 skipped on both interpreters. Linux was not run locally, so the
+CI run on pull request 267 is the Linux measurement.
