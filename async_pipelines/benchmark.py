@@ -554,11 +554,25 @@ def make_batch_caller(
 
 
 async def run_pipeline(pipeline: Any, docs: Iterable[str]) -> RunResult:
-    """Time a pipeline's `.run(docs)` call. Returns a `RunResult`."""
+    """Time a pipeline's `.run(docs)` call. Returns a `RunResult`.
+
+    `pipeline` is any object with two attributes: an async `run(docs)` method,
+    which is awaited with a list of the documents, and a `name`, which becomes
+    `RunResult.pipeline_name`. Both are read before `docs` is, and before any
+    call is made, so an object without one of them raises `AttributeError`
+    naming it and has done no work. The name reported is the one read then: a
+    `run` that rebinds or deletes its pipeline's `name` does not change it.
+    """
     # Here as well as in each pipeline's `.run`: `pipeline` is `Any`, and
     # `n_docs=len(docs)` below would publish a character count for a third-party
     # pipeline that does not check (#126).
     _refuse_bare_string("docs", docs)
+    # Read before the run, not when the `RunResult` is built (#265). `pipeline`
+    # is `Any`: one with `run` and no `name` made every LLM call -- 50 of 50,
+    # paid calls with a real client -- and then raised `AttributeError`. Before
+    # `list(docs)` too, so a caller's generator is still unread when it fails.
+    name = pipeline.name
+    run = pipeline.run
     # Read once, before any work (#236). `len(docs)` below ran *after* the
     # pipeline, so a generator had every LLM call spent on the serial and async
     # pipelines -- paid calls with a real client -- and then raised `TypeError`,
@@ -570,10 +584,10 @@ async def run_pipeline(pipeline: Any, docs: Iterable[str]) -> RunResult:
     # was then reported as `n_docs: 0` at `0.0` docs/s.
     n_docs = len(docs)
     t0 = time.perf_counter()
-    await pipeline.run(docs)
+    await run(docs)
     elapsed = time.perf_counter() - t0
     return RunResult(
-        pipeline_name=pipeline.name,
+        pipeline_name=name,
         n_docs=n_docs,
         duration_seconds=elapsed,
         # `None`, not `0.0`, when the run took no measurable time. This is the

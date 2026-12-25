@@ -2158,3 +2158,35 @@ after, on Python 3.11 and 3.12. Linux was not available in the session, so
 the CI run on the pull request is the Linux measurement. The demo shell
 script was not run as a whole with standard error closed, because its first
 stage is the whole test suite.
+
+## 2026-12-25 — `run_pipeline` reads the pipeline's name before the run, not after it (#265)
+
+`run_pipeline` accepts any object as its pipeline. It read `pipeline.name`
+only when it built the result, after the run had finished. A caller's own
+pipeline class with a `run` method and no `name` attribute therefore ran the
+whole workload first: with 50 documents and one `FakeLLM`, the error
+`'TwoStage' object has no attribute 'name'` arrived after 50 LLM calls. With a
+real client those are paid calls. This is the shape issues #236 and #258 fixed
+for `len(docs)` in the same function.
+
+The function now reads `pipeline.name` and `pipeline.run` straight after it
+refuses a bare string, before it copies `docs` into a list and before the
+timer starts. The same error is raised after 0 calls, and a generator passed
+as `docs` has not been read when it fails. The error is Python's own, which
+names the attribute and the class. A pipeline whose `run` rebinds or deletes
+its own `name` is reported under the name it had before the run; before, the
+first was reported under the new name and the second raised after 50 calls.
+The docstring now says the function needs `run` and `name`.
+
+The issue also asked for a search of the rest of `benchmark.py` and the two
+scripts for the same shape. Nothing else needed a change. `bench_1000_doc.py`
+reads nothing from a pipeline after the run. `bench_backpressure.py` reads its
+own metrics object and its own arguments after `stream` returns, which are
+measurements that only exist then. `make_batch_caller` reads `llm.call_id`
+after a simulated sleep, but through `getattr` with a default, so it cannot
+raise.
+
+The new test file has 9 cases. With `benchmark.py` restored from `main`, 5
+fail and 4 pass; the 4 are controls for pipelines that have a name. Full
+suite: 1523 passed and 3 skipped on Python 3.11 and 3.12. Linux was not
+available in the session. `name` is not checked to be a string.
