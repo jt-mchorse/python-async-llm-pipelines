@@ -2597,3 +2597,24 @@ context_for_next_session:
   - "LINUX_WAS_NOT_AVAILABLE_LOCALLY_the_change_has_no_platform_specific_code"
 followups: []
 ---
+
+---
+session: 2026-12-25T08:47Z
+issue: 264
+branch: session/2026-12-25-0834-issue-264
+focus: THE_PipelineError_DOCSTRING_SAID_RESERVED_FOR_FUTURE_USE_WHILE_ALL_THREE_PRIMITIVES_RAISE_IT_AND_THE_README_STREAM_INPUT_BOUND_WAS_ONE_SHORT_BOTH_NOW_STATE_WHAT_THE_CODE_DOES_NO_BEHAVIOUR_CHANGE
+phase: shipped
+delta:
+  files_changed: 3
+  tests_added: 33
+  suite: "1547 passed 3 skipped on 3.11.14 and on 3.12.12 (macOS, CI-shaped venvs), 33 of them new; ruff check + format clean"
+decisions_made: []
+measured: "origin/main eb5176a macOS py3.11.14 and py3.12.12, identical: dispatch_tool_calls fail-fast on a tool raising ValueError raised PipelineError whose text is the ValueError repr; process and stream with return_exceptions=True and fn awaiting a cancelled future returned a one-item list holding a PipelineError; the class docstring said reserved for future use. With every fn call parked on an asyncio.Event, items that had left the source at queue_size/concurrency 1/1, 8/2, 50/10, 3/7: not started 2, 9, 51, 4 and not finished 3, 11, 61, 11, with max_queue_depth 1, 8, 50, 3; the README gave queue_size and queue_size plus concurrency. After: the same measurements (no code path changed); the docstring names each primitive and the README states queue_size + 1 and queue_size + 1 + concurrency in the primitives list, the Kafka snippet comment and the Backpressure section, with a 61-item worked example for queue_size=50 concurrency=10. Revert (README.md and core.py to eb5176a, pycache cleared, the new file): 17 red / 16 green on both interpreters; green = 3 PipelineError cases, 7 other exception shapes the docstring describes, 5 raw bound measurements, 1 agreement with _INPUT_BOUND in test_stream_result_retention.py, all behaviour-only controls. PR 267."
+context_for_next_session:
+  - "THE_README_BOUND_SENTENCES_ARE_PARSED_BY_tests/test_pipeline_error_and_input_bound_docs.py_each_backticked_expression_is_evaluated_as_a_sum_of_queue_size_concurrency_and_ints_and_compared_with_the_measured_maximum_so_rewording_them_needs_the_patterns_in__README_BOUNDS_updated"
+  - "THE_BOUND_MEASUREMENT_USES_NO_SLEEPS_fn_waits_on_an_Event_and_the_run_counts_as_stalled_after_ten_loop_steps_with_no_new_pull"
+  - "THE_PipelineError_DOCSTRING_DESCRIBES_TODAYS_SHAPES_ONLY_if_90_changes_which_exceptions_are_raised_the_docstring_and_the_seven_shape_controls_in_the_new_test_file_change_with_it"
+  - "max_queue_depth_READS_qsize_AND_NEVER_EXCEEDS_queue_size_the_item_in_the_producers_hand_is_not_counted_now_stated_in_the_StreamMetrics_docstring_and_the_README"
+  - "LINUX_WAS_NOT_RUN_LOCALLY_the_PR_CI_run_is_the_Linux_measurement_the_bound_numbers_were_also_the_same_on_3.14_but_the_suite_was_not_run_there"
+followups: []
+---

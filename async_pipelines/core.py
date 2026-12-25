@@ -36,12 +36,33 @@ R = TypeVar("R")
 
 
 class PipelineError(RuntimeError):
-    """Raised when the pipeline fails-fast and the original exception
-    was an ExceptionGroup or otherwise needs a clearer call-site type.
+    """The package's own failure type. All three primitives raise it (#264).
 
-    Currently reserved for future use; the default fail-fast path lets
-    the originating exception propagate so the caller's traceback
-    pinpoints the failing item.
+    When, as the code stands today (whether these shapes should be one is
+    open, #90):
+
+    - ``dispatch_tool_calls``, default fail-fast: a tool that raises is
+      re-raised as ``PipelineError(repr(original))`` with the original
+      exception as ``__cause__``. It is raised directly, not inside an
+      ``ExceptionGroup``. An unregistered tool name is not wrapped: that is a
+      bare ``ToolNotFoundError``.
+    - ``process`` and ``stream`` do not wrap what ``fn`` raises: with the
+      default fail-fast policy the original exception arrives inside the
+      ``ExceptionGroup`` that ``asyncio.TaskGroup`` raises. They create a
+      ``PipelineError`` for one case only: ``fn`` raised ``CancelledError``
+      while nobody had cancelled the pipeline, for example by awaiting a
+      future that something else cancelled (#163). ``stream`` does the same
+      when its source raises one (#169). The ``CancelledError`` is the
+      ``__cause__``. Like any other failure it travels inside the
+      ``ExceptionGroup``, or, for an item under ``return_exceptions=True``,
+      is returned in the result list. ``dispatch_tool_calls`` treats a
+      tool's stray ``CancelledError`` the same way and then applies the rule
+      in the first bullet.
+    - All three raise the subclass ``PipelineTimeoutError`` when a per-item
+      ``timeout`` fires.
+
+    ``tests/test_pipeline_error_and_input_bound_docs.py`` runs each case
+    above.
     """
 
 
@@ -95,7 +116,9 @@ class StreamMetrics:
             pool was the slower end: the producer had an item ready and
             the queue was full). A producer that cannot keep up with the
             consumers never fills the queue and leaves this at 0 (#176).
-        max_queue_depth: high-water mark of items sitting in the queue.
+        max_queue_depth: high-water mark of items sitting in the queue. It
+            is read from ``qsize()``, so it does not count the one item the
+            producer holds while its ``put`` waits for room (#264).
         producer_pause_seconds: cumulative wall time the producer spent
             blocked on a full queue.
 

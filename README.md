@@ -26,8 +26,9 @@ parentheses:
   batch alive when one bad document shouldn't lose 999 others.
 - **`async_pipelines.stream(...)`** (#1, sibling) — async-producer
   variant with an `asyncio.Queue`-bounded backpressure path: the producer
-  never runs more than `queue_size` items ahead of the consumers. Results
-  come back as one list, so they are O(n) (#115).
+  never runs more than `queue_size + 1` items ahead of the consumers
+  (`queue_size` in the queue, plus the one it holds while the queue is
+  full). Results come back as one list, so they are O(n) (#115).
 - **`async_pipelines.tool_dispatch.dispatch_tool_calls(...)`** (#2) —
   concurrent tool-call dispatcher with a `ToolRegistry` Protocol so the
   same wrapper handles parallel tool execution without reimplementing
@@ -118,7 +119,9 @@ from async_pipelines import stream
 async def items_from_kafka(max_messages: int):
     for _ in range(max_messages):
         # Bounded queue applies backpressure to this producer: it pauses
-        # while `queue_size` items are waiting to be processed.
+        # while `queue_size` items are waiting in the queue. The item it
+        # yielded last is held by `stream` until there is room, so
+        # `queue_size + 1` messages can be out of Kafka and not yet started.
         yield await consumer.next()
 
 # `stream` returns when the producer is exhausted, with every result in one
@@ -131,10 +134,15 @@ results = await stream(items_from_kafka(10_000), call_llm, concurrency=10, queue
 `stream`'s bounded `asyncio.Queue` is the backpressure mechanism: when
 the consumer pool can't drain as fast as the producer emits, the
 producer's `queue.put` *blocks* until a consumer pulls. The number of
-**input items waiting to be processed** is bounded by `queue_size`
-(plus at most `concurrency` in flight) regardless of how many items the
-producer would emit — a fast producer cannot run ahead of a slow
-consumer and pile its output up in memory.
+**input items waiting to be processed** is bounded by `queue_size + 1`:
+`queue_size` in the queue, plus the one item the producer has already
+taken from the source and holds while its `put` waits. Add at most
+`concurrency` in flight, and no more than `queue_size + 1 + concurrency`
+items have left the source without being finished, regardless of how
+many items the producer would emit — a fast producer cannot run ahead of
+a slow consumer and pile its output up in memory. For the call above
+(`queue_size=50`, `concurrency=10`) that is at most 61 items: 50 in the
+queue, 1 held by the producer, 10 in flight.
 
 That is a bound on the *input side*, not on the process. `stream`
 returns every result in one list (D-003), so the results are O(n): the
@@ -167,7 +175,9 @@ print(
 ```
 
 `producer_pauses` is the count of `queue.put`s that had to wait for
-room; `producer_pause_seconds` is the cumulative wall-time blocked. A
+room; `producer_pause_seconds` is the cumulative wall-time blocked.
+`max_queue_depth` is read from the queue, so it tops out at `queue_size`
+and does not count the one item the producer holds while it waits. A
 non-zero pause count is the operator's signal that the consumer pool is
 the slower end — the producer had items ready and the queue was full —
 so either grow `concurrency` or accept the queue as the rate limiter. A
